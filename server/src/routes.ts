@@ -406,6 +406,12 @@ export function createRouter(db: Database.Database): Router {
   const authMiddleware = createAuthMiddleware(db);
   const allowOpenRegistration = process.env.ALLOW_OPEN_REGISTRATION === "true";
 
+  /** Liveness probe for the container HEALTHCHECK; reveals nothing about data. */
+  r.get("/api/health", (_req, res) => {
+    db.prepare("SELECT 1").get();
+    res.json({ ok: true });
+  });
+
   r.post(
     "/api/auth/register",
     registerRouteLimiter,
