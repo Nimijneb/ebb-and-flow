@@ -8,7 +8,9 @@ import { useAuth } from "../auth";
 
 export function Settings() {
   const navigate = useNavigate();
-  const { user, refreshUser, logout } = useAuth();
+  const { user, refreshUser, logout, logoutEverywhere } = useAuth();
+  const [signedInDevices, setSignedInDevices] = useState<number | null>(null);
+  const [signingOutEverywhere, setSigningOutEverywhere] = useState(false);
   const [memberFormValid, setMemberFormValid] = useState(false);
   const [creatingMember, setCreatingMember] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,6 +30,32 @@ export function Settings() {
   const [adminStatusSavingId, setAdminStatusSavingId] = useState<number | null>(
     null
   );
+
+  useEffect(() => {
+    if (user?.id == null) return;
+    void api<{ signed_in_devices: number }>("/api/me/sessions")
+      .then((d) => setSignedInDevices(d.signed_in_devices))
+      .catch(() => setSignedInDevices(null));
+  }, [user?.id]);
+
+  async function signOutEverywhere() {
+    if (
+      !window.confirm(
+        "Sign out on every device, including this one?\n\nUse this if a phone or computer was lost or someone else used your account."
+      )
+    ) {
+      return;
+    }
+    setSigningOutEverywhere(true);
+    setError(null);
+    try {
+      await logoutEverywhere();
+      navigate("/login", { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not sign out everywhere");
+      setSigningOutEverywhere(false);
+    }
+  }
 
   useEffect(() => {
     if (user?.id != null) {
@@ -325,6 +353,25 @@ export function Settings() {
                   </button>
                 </div>
               </form>
+              <div className="mt-6 border-t border-border pt-4">
+                <p className="text-sm text-muted">
+                  {signedInDevices == null
+                    ? "Signing out here keeps your other devices signed in."
+                    : signedInDevices === 1
+                      ? "You're signed in on 1 device. Signing out here keeps other devices signed in."
+                      : `You're signed in on ${signedInDevices} devices. Signing out here keeps the others signed in.`}
+                </p>
+                <div className="pt-3 sm:flex sm:justify-end">
+                  <button
+                    type="button"
+                    disabled={signingOutEverywhere}
+                    onClick={() => void signOutEverywhere()}
+                    className="btn-secondary w-full touch-manipulation sm:w-auto"
+                  >
+                    {signingOutEverywhere ? "Signing out…" : "Sign out everywhere"}
+                  </button>
+                </div>
+              </div>
               <div className="mt-6 rounded-xl border border-border bg-paper/70 p-3 dark:bg-black/25">
                 <p className="text-xs font-medium uppercase tracking-wide text-muted">
                   Household invite code

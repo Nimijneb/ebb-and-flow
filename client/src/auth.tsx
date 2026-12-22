@@ -7,13 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  api,
-  getToken,
-  getRefreshToken,
-  setToken,
-  setRefreshToken,
-} from "./api";
+import { api, setToken } from "./api";
 
 export type Household = {
   id: number;
@@ -35,6 +29,7 @@ type AuthState = {
   login: (username: string, password: string) => Promise<void>;
   refreshUser: () => Promise<void>;
   logout: () => void;
+  logoutEverywhere: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -49,18 +44,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refresh = useCallback(async () => {
-    const t = getToken();
-    const rt = getRefreshToken();
-    if (!t && !rt) {
-      setUser(null);
-      setLoading(false);
-      return;
-    }
     try {
+      // With no access token in memory yet, /api/me returns 401 and the api
+      // helper renews it from the httpOnly refresh cookie before retrying.
       await refreshUser();
     } catch {
       setToken(null);
-      setRefreshToken(null);
       setUser(null);
     } finally {
       setLoading(false);
@@ -71,52 +60,62 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
-  // Sync auth state across browser tabs: a logout/login in one tab updates
-  // localStorage, which fires `storage` in every other tab.
+  // Keep tabs in step: a sign-in or sign-out in one tab tells the others.
+  const channel = useMemo(
+    () =>
+      typeof BroadcastChannel === "undefined"
+        ? null
+        : new BroadcastChannel("ebb-and-flow-auth"),
+    []
+  );
   useEffect(() => {
-    function onStorage(e: StorageEvent) {
-      if (e.key && e.key !== "envelope_budget_token" && e.key !== "envelope_budget_refresh") {
-        return;
-      }
-      const t = getToken();
-      const rt = getRefreshToken();
-      if (!t && !rt) {
+    if (!channel) return;
+    function onMessage(e: MessageEvent) {
+      if (e.data === "logout") {
+        setToken(null);
         setUser(null);
         setLoading(false);
-      } else {
+      } else if (e.data === "login") {
         void refresh();
       }
     }
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, [refresh]);
+    channel.addEventListener("message", onMessage);
+    return () => channel.removeEventListener("message", onMessage);
+  }, [channel, refresh]);
 
-  const login = useCallback(async (username: string, password: string) => {
-    const { token, refreshToken, user: u } = await api<{
-      token: string;
-      refreshToken: string;
-      user: User;
-    }>("/api/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ username, password }),
-    });
-    setToken(token);
-    setRefreshToken(refreshToken);
-    setUser(u);
-  }, []);
+  const login = useCallback(
+    async (username: string, password: string) => {
+      const { token, user: u } = await api<{ token: string; user: User }>(
+        "/api/auth/login",
+        {
+          method: "POST",
+          body: JSON.stringify({ username, password }),
+        }
+      );
+      setToken(token);
+      setUser(u);
+      channel?.postMessage("login");
+    },
+    [channel]
+  );
 
+  /** Sign out this device only. */
   const logout = useCallback(() => {
-    const rt = getRefreshToken();
-    void api("/api/auth/logout", {
-      method: "POST",
-      body: JSON.stringify(rt ? { refreshToken: rt } : {}),
-    }).catch(() => {
+    void api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {
       /* ignore network errors on logout */
     });
     setToken(null);
-    setRefreshToken(null);
     setUser(null);
-  }, []);
+    channel?.postMessage("logout");
+  }, [channel]);
+
+  /** Sign out every device signed in to this account. */
+  const logoutEverywhere = useCallback(async () => {
+    await api("/api/auth/logout-all", { method: "POST", body: "{}" });
+    setToken(null);
+    setUser(null);
+    channel?.postMessage("logout");
+  }, [channel]);
 
   const value = useMemo(
     () => ({
@@ -125,8 +124,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       login,
       refreshUser,
       logout,
+      logoutEverywhere,
     }),
-    [user, loading, login, refreshUser, logout]
+    [user, loading, login, refreshUser, logout, logoutEverywhere]
   );
 
   return (
