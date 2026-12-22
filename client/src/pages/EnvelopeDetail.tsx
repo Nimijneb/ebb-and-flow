@@ -80,6 +80,8 @@ export function EnvelopeDetail() {
   const [editType, setEditType] = useState<"ebb" | "flow">("ebb");
   const [editNote, setEditNote] = useState("");
   const [editDate, setEditDate] = useState("");
+  /** Date shown when editing began; unchanged means keep the original time. */
+  const [editOriginalDate, setEditOriginalDate] = useState("");
   const [editBusy, setEditBusy] = useState(false);
 
   const [envelopeEditOpen, setEnvelopeEditOpen] = useState(false);
@@ -152,6 +154,7 @@ export function EnvelopeDetail() {
     setEditType(t.amount_cents < 0 ? "ebb" : "flow");
     setEditNote((t.note ?? "").trim());
     setEditDate(toDateInputValue(t.created_at));
+    setEditOriginalDate(toDateInputValue(t.created_at));
   }
 
   function cancelEdit() {
@@ -184,7 +187,9 @@ export function EnvelopeDetail() {
           amount_cents: cents,
           type: editType,
           note: detail,
-          created_at: createdIso,
+          // Only move the transaction when its date actually changed, so an
+          // edit doesn't reset its time to noon and reorder the day's list.
+          ...(editDate !== editOriginalDate ? { created_at: createdIso } : {}),
         }),
       });
       cancelEdit();
