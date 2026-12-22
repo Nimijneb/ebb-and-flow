@@ -12,11 +12,18 @@ import {
 } from "./auth.js";
 import { newInviteCode, normalizeInviteCode } from "./invite.js";
 import {
-  replaceUserRefreshTokens,
+  createDeviceSession,
   rotateRefreshToken,
-  revokeRefreshToken,
+  revokeDeviceSession,
   revokeAllRefreshTokensForUser,
+  countDeviceSessions,
 } from "./refreshTokens.js";
+import {
+  REFRESH_COOKIE,
+  readCookie,
+  setRefreshCookie,
+  clearRefreshCookie,
+} from "./sessionCookie.js";
 
 /** 1–64 chars, no spaces (stored lowercase). Printable characters allowed. */
 const usernameSchema = z
@@ -141,13 +148,22 @@ const schedulePatchSchema = z.object({
   max_occurrences: z.number().int().positive().max(9999).nullable().optional(),
 });
 
-const refreshBodySchema = z.object({
-  refreshToken: z.string().min(1).max(512),
-});
+/**
+ * The refresh token normally arrives in the httpOnly cookie. A body token is
+ * accepted once so browsers signed in before the cookie existed can move over.
+ */
+const refreshBodySchema = z
+  .object({
+    refreshToken: z.string().min(1).max(512).optional(),
+  })
+  .optional();
 
-const logoutBodySchema = z.object({
-  refreshToken: z.string().min(1).max(512).optional(),
-});
+function refreshTokenFrom(req: Request): string | undefined {
+  const fromCookie = readCookie(req, REFRESH_COOKIE);
+  if (fromCookie && fromCookie.length <= 512) return fromCookie;
+  const parsed = refreshBodySchema.safeParse(req.body);
+  return parsed.success ? parsed.data?.refreshToken : undefined;
+}
 
 const dashboardEnvelopeOrderSchema = z.object({
   /** Every envelope id the user can see on the dashboard, in the desired order, each exactly once. */
@@ -226,6 +242,15 @@ const authRouteLimiter = rateLimit({
 // when the username does not exist — equalizes response time and removes the
 // user-enumeration timing side-channel.
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync("constant-time-placeholder", 12);
+
+/** Token renewal happens every 15 minutes per open device, so it gets its own, looser budget. */
+const refreshRouteLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests; try again shortly." },
+});
 
 const registerRouteLimiter = rateLimit({
   windowMs: 60_000,
@@ -404,10 +429,13 @@ export function createRouter(db: Database.Database): Router {
           const info = stmt.run(userNorm, hash, householdId);
           const id = Number(info.lastInsertRowid);
           const token = signToken(id, userNorm, householdId, 0);
-          const refreshToken = replaceUserRefreshTokens(db, id);
+          setRefreshCookie(
+            req,
+            res,
+            createDeviceSession(db, id, req.get("user-agent") ?? null)
+          );
           res.status(201).json({
             token,
-            refreshToken,
             user: userMePayload(db, id, userNorm, householdId),
           });
         } catch (e: unknown) {
@@ -468,10 +496,13 @@ export function createRouter(db: Database.Database): Router {
         row.household_id,
         row.token_version
       );
-      const refreshToken = replaceUserRefreshTokens(db, row.id);
+      setRefreshCookie(
+        req,
+        res,
+        createDeviceSession(db, row.id, req.get("user-agent") ?? null)
+      );
       res.json({
         token,
-        refreshToken,
         user: userMePayload(db, row.id, row.username, row.household_id),
       });
     } catch (err) {
@@ -479,14 +510,15 @@ export function createRouter(db: Database.Database): Router {
     }
   });
 
-  r.post("/api/auth/refresh", authRouteLimiter, (req, res) => {
-    const parsed = refreshBodySchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.flatten() });
+  r.post("/api/auth/refresh", refreshRouteLimiter, (req, res) => {
+    const plain = refreshTokenFrom(req);
+    if (!plain) {
+      res.status(401).json({ error: "Not signed in" });
       return;
     }
-    const rotated = rotateRefreshToken(db, parsed.data.refreshToken);
-    if (!rotated) {
+    const rotated = rotateRefreshToken(db, plain);
+    if (rotated.kind === "invalid") {
+      clearRefreshCookie(req, res);
       res.status(401).json({ error: "Invalid or expired refresh token" });
       return;
     }
@@ -496,47 +528,46 @@ export function createRouter(db: Database.Database): Router {
       | { username: string; household_id: number | null; token_version: number }
       | undefined;
     if (!urow?.household_id) {
+      clearRefreshCookie(req, res);
       res.status(401).json({ error: "Unauthorized" });
       return;
     }
+    if (rotated.kind === "rotated") {
+      setRefreshCookie(req, res, rotated.newRefreshPlain);
+    }
+    // "grace": another tab or a retry already rotated this token moments ago;
+    // leave the newer cookie in place and just hand out an access token.
     const token = signToken(
       rotated.userId,
       urow.username,
       urow.household_id,
       urow.token_version
     );
-    res.json({
-      token,
-      refreshToken: rotated.newRefreshPlain,
-    });
+    res.json({ token });
   });
 
-  r.post("/api/auth/logout", authRouteLimiter, (req, res) => {
-    const parsed = logoutBodySchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.flatten() });
-      return;
-    }
-    if (parsed.data.refreshToken) {
-      revokeRefreshToken(db, parsed.data.refreshToken);
-    }
-    const header = req.headers.authorization;
-    const token = header?.startsWith("Bearer ") ? header.slice(7) : null;
-    if (token) {
-      const payload = verifyToken(token);
-      if (payload) {
-        const urow = db
-          .prepare("SELECT token_version FROM users WHERE id = ?")
-          .get(payload.sub) as { token_version: number } | undefined;
-        if (urow && (payload.tv ?? 0) === urow.token_version) {
-          db.prepare(
-            "UPDATE users SET token_version = token_version + 1 WHERE id = ?"
-          ).run(payload.sub);
-          revokeAllRefreshTokensForUser(db, payload.sub);
-        }
-      }
-    }
+  /** Sign out this device only. Other devices stay signed in. */
+  r.post("/api/auth/logout", refreshRouteLimiter, (req, res) => {
+    const plain = refreshTokenFrom(req);
+    if (plain) revokeDeviceSession(db, plain);
+    clearRefreshCookie(req, res);
     res.status(204).end();
+  });
+
+  /** Sign out every device, including access tokens already handed out. */
+  r.post("/api/auth/logout-all", authRouteLimiter, authMiddleware, (req, res) => {
+    const { user } = req as AuthedRequest;
+    db.prepare(
+      "UPDATE users SET token_version = token_version + 1 WHERE id = ?"
+    ).run(user.id);
+    revokeAllRefreshTokensForUser(db, user.id);
+    clearRefreshCookie(req, res);
+    res.status(204).end();
+  });
+
+  r.get("/api/me/sessions", authMiddleware, (req, res) => {
+    const { user } = req as AuthedRequest;
+    res.json({ signed_in_devices: countDeviceSessions(db, user.id) });
   });
 
   r.post("/api/admin/users", authRouteLimiter, authMiddleware, async (req, res, next) => {

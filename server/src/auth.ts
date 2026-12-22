@@ -2,6 +2,12 @@ import type { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { JWT_SECRET } from "./config.js";
 
+/**
+ * Short-lived access token. The browser keeps it in memory only and renews it
+ * with the httpOnly refresh cookie, so a stolen copy stops working quickly.
+ */
+export const ACCESS_TOKEN_TTL = "15m";
+
 export type JwtPayload = {
   sub: number;
   username: string;
@@ -25,7 +31,7 @@ export function signToken(
   tokenVersion: number
 ): string {
   return jwt.sign({ sub: userId, username, householdId, tv: tokenVersion }, JWT_SECRET, {
-    expiresIn: "4h",
+    expiresIn: ACCESS_TOKEN_TTL,
   });
 }
 
