@@ -5,7 +5,9 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json server/
 COPY client/package.json client/
-RUN npm ci --no-audit --no-fund
+# better-sqlite3 ships prebuilt binaries, but npm would still try to compile it
+# (it has a binding.gyp) and this image has no build tools, so skip install scripts.
+RUN npm ci --ignore-scripts --no-audit --no-fund
 
 FROM deps AS build
 COPY server ./server
@@ -22,7 +24,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json server/
 COPY client/package.json client/
-RUN npm ci --omit=dev --workspace server --no-audit --no-fund \
+RUN npm ci --ignore-scripts --omit=dev --workspace server --no-audit --no-fund \
   && npm cache clean --force
 
 FROM public.ecr.aws/docker/library/node:26-alpine AS runner
