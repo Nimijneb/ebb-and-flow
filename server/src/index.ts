@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { openDb, getDbPath } from "./db.js";
 import { createRouter } from "./routes.js";
 import { runDueSchedules } from "./schedule.js";
+import { runDailyBackup, backupConfig } from "./backup.js";
 import { seedAdminFromEnv } from "./seed.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -135,7 +136,12 @@ setInterval(() => {
   } catch (e) {
     console.error("Scheduled transactions:", e);
   }
+  runDailyBackup(db).catch((e) => console.error("Backup failed:", e));
 }, SCHEDULE_TICK_MS);
+const bc = backupConfig();
+if (bc) {
+  console.log(`Daily backups: ${bc.dir} (keeping ${bc.keep})`);
+}
 setTimeout(() => {
   try {
     runDueSchedules(db);

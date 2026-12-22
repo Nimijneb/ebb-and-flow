@@ -49,9 +49,17 @@ There is **no public registration**. The first account is created from `ADMIN_US
 | `DATABASE_PATH` | SQLite path (default in container: `/data/envelopes.db` with the sample compose) |
 | `CORS_ORIGIN` | Only if the browser loads the UI from a different origin than the API |
 | `TRUST_PROXY` | Number of reverse proxies in front of the app (usually `1`), so sign-in limits see real visitor IPs. Leave unset without a proxy |
+| `BACKUP_DIR` / `BACKUP_KEEP` | Nightly database copies after 3 AM local time (compose default `/data/backups`, 14 kept). Set `BACKUP_DIR` empty to turn off |
 | `TZ` | Time zone that scheduled Ebb/Flow run in, e.g. `America/Denver` (default `UTC` in Docker) |
 | `BIND_ADDRESS` | Compose only: `127.0.0.1` (default) or `0.0.0.0` for access from other devices |
 | `ALLOW_OPEN_REGISTRATION` | `true` = allow open signup (**dev only**; leave unset in production) |
+
+## Backups and your data
+
+- **Nightly copies:** with the compose files, a consistent copy of the database is written to `/data/backups` inside the volume every night (`envelopes-YYYY-MM-DD.db`, 14 kept). They live on the same disk as the app, so also copy that folder somewhere else, for example with your NAS or Unraid backup tool.
+- **Restoring:** stop the container, replace `/data/envelopes.db` with a backup copy (and delete any `envelopes.db-wal` and `envelopes.db-shm` next to it), then start it again.
+- **Don't copy `envelopes.db` by hand while the app runs:** recent changes can still be in the `-wal` file, so the copy may be missing them.
+- **Spreadsheet export:** **Settings → Your data → Download transactions (CSV)** gives every transaction in the envelopes you can see.
 
 ## Development
 

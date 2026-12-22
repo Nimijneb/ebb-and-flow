@@ -22,6 +22,10 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-}
       # Time zone for scheduled transactions, e.g. America/Denver.
       TZ: ${TZ:-UTC}
+      # Nightly database copies (after 3 AM local time), 14 kept. Copy this
+      # folder off the machine too; set BACKUP_DIR empty to turn off.
+      BACKUP_DIR: ${BACKUP_DIR-/data/backups}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
     volumes:
       - envelope_budget_data:/data
 

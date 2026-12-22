@@ -77,6 +77,21 @@ function migrate(db: Database.Database): void {
   migrateUserTokenVersion(db);
   migrateTimestampsToIsoUtc(db);
   migrateUserDisabled(db);
+  migrateTransfers(db);
+}
+
+/** Moves between envelopes are two linked transactions sharing a transfer_id. */
+function migrateTransfers(db: Database.Database): void {
+  const cols = tableInfo(db, "transactions");
+  if (!cols.some((c) => c.name === "transfer_id")) {
+    db.exec("ALTER TABLE transactions ADD COLUMN transfer_id TEXT");
+  }
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_transactions_transfer ON transactions(transfer_id)"
+  );
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_transactions_envelope_created ON transactions(envelope_id, created_at, id)"
+  );
 }
 
 /** Admins can turn a member's access off without deleting their history. */

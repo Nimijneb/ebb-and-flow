@@ -5,6 +5,7 @@ import { useAuth } from "../auth";
 import { AppHeader } from "../components/AppHeader";
 import { HelpPopover } from "../components/HelpPopover";
 import { HeaderUserLeft } from "../components/HeaderUserLeft";
+import type { EnvelopeSummary } from "./Dashboard";
 
 type Envelope = {
   id: number;
@@ -29,6 +30,10 @@ type TransactionRow = {
   note: string | null;
   created_at: string;
   recorded_by_username: string;
+  /** One side of a move between envelopes; undo deletes both sides. */
+  is_transfer?: boolean;
+  /** Other envelope's name, or null if it's private to someone else. */
+  transfer_other_envelope_name?: string | null;
 };
 
 function formatMoney(cents: number): string {
@@ -91,6 +96,30 @@ export function EnvelopeDetail() {
   const [editBalanceDraft, setEditBalanceDraft] = useState("");
   const [envelopeSaveBusy, setEnvelopeSaveBusy] = useState(false);
 
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [search, setSearch] = useState("");
+  const [activeSearch, setActiveSearch] = useState("");
+
+  const [otherEnvelopes, setOtherEnvelopes] = useState<EnvelopeSummary[]>([]);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveDirection, setMoveDirection] = useState<"out" | "in">("out");
+  const [moveOtherId, setMoveOtherId] = useState<number | "">("");
+  const [moveAmount, setMoveAmount] = useState("");
+  const [moveNote, setMoveNote] = useState("");
+  const [moveBusy, setMoveBusy] = useState(false);
+
+  const activityUrl = useCallback(
+    (cursor?: string) => {
+      const qs = new URLSearchParams();
+      if (cursor) qs.set("before", cursor);
+      if (activeSearch) qs.set("q", activeSearch);
+      const q = qs.toString();
+      return `/api/envelopes/${id}${q ? `?${q}` : ""}`;
+    },
+    [id, activeSearch]
+  );
+
   const load = useCallback(async () => {
     if (!id) return;
     setError(null);
@@ -98,16 +127,70 @@ export function EnvelopeDetail() {
       const data = await api<{
         envelope: Envelope;
         transactions: TransactionRow[];
-      }>(`/api/envelopes/${id}`);
+        next_cursor?: string | null;
+      }>(activityUrl());
       setEnvelope(data.envelope);
       setTransactions(data.transactions);
+      setNextCursor(data.next_cursor ?? null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load");
       setEnvelope(null);
     } finally {
       setLoading(false);
     }
+  }, [id, activityUrl]);
+
+  async function loadMore() {
+    if (!nextCursor) return;
+    setLoadingMore(true);
+    try {
+      const data = await api<{
+        transactions: TransactionRow[];
+        next_cursor?: string | null;
+      }>(activityUrl(nextCursor));
+      setTransactions((prev) => [...prev, ...data.transactions]);
+      setNextCursor(data.next_cursor ?? null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load more");
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  useEffect(() => {
+    void api<{ envelopes: EnvelopeSummary[] }>("/api/envelopes")
+      .then((d) => setOtherEnvelopes(d.envelopes.filter((e) => String(e.id) !== id && e.can_edit)))
+      .catch(() => setOtherEnvelopes([]));
   }, [id]);
+
+  async function moveMoney(e: React.FormEvent) {
+    e.preventDefault();
+    if (!id || moveOtherId === "") return;
+    const cents = Math.round(parseFloat(moveAmount.replace(/[^0-9.]/g, "") || "0") * 100);
+    if (cents <= 0) return;
+    setMoveBusy(true);
+    setError(null);
+    try {
+      const here = Number(id);
+      await api("/api/transfers", {
+        method: "POST",
+        body: JSON.stringify({
+          from_envelope_id: moveDirection === "out" ? here : moveOtherId,
+          to_envelope_id: moveDirection === "out" ? moveOtherId : here,
+          amount_cents: cents,
+          ...(moveNote.trim() ? { note: moveNote.trim() } : {}),
+        }),
+      });
+      setMoveAmount("");
+      setMoveNote("");
+      setMoveOpen(false);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not move money");
+    } finally {
+      setMoveBusy(false);
+    }
+  }
 
   useEffect(() => {
     void load();
@@ -203,7 +286,11 @@ export function EnvelopeDetail() {
 
   async function deleteTransaction(txId: number) {
     if (!id) return;
-    if (!confirm("Delete this transaction? This cannot be undone.")) return;
+    const tx = transactions.find((x) => x.id === txId);
+    const msg = tx?.is_transfer
+      ? "Undo this move? Both sides (this envelope and the other one) are removed. This cannot be undone."
+      : "Delete this transaction? This cannot be undone.";
+    if (!confirm(msg)) return;
     setError(null);
     try {
       await api(`/api/envelopes/${id}/transactions/${txId}`, {
@@ -675,11 +762,115 @@ export function EnvelopeDetail() {
               {submitting ? "Saving…" : "Record transaction"}
             </button>
           </form>
-          ) : (
+          ) : null}
+          {canEdit && otherEnvelopes.length > 0 ? (
+            <div className="mt-6 border-t border-border pt-4">
+              {!moveOpen ? (
+                <button
+                  type="button"
+                  onClick={() => setMoveOpen(true)}
+                  className="btn-secondary w-full touch-manipulation sm:w-auto"
+                >
+                  Move money to or from another envelope
+                </button>
+              ) : (
+                <form onSubmit={moveMoney} className="space-y-4">
+                  <p className="text-sm text-muted">
+                    Records an Ebb in one envelope and a matching Flow in the other.
+                    Undoing it later removes both.
+                  </p>
+                  <fieldset className="flex flex-wrap gap-6 border-0 p-0">
+                    <legend className="sr-only">Direction</legend>
+                    <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 text-base">
+                      <input
+                        type="radio"
+                        name="movedir"
+                        checked={moveDirection === "out"}
+                        onChange={() => setMoveDirection("out")}
+                        className="h-5 w-5 accent-accent"
+                      />
+                      Move out of {envelope?.name}
+                    </label>
+                    <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 text-base">
+                      <input
+                        type="radio"
+                        name="movedir"
+                        checked={moveDirection === "in"}
+                        onChange={() => setMoveDirection("in")}
+                        className="h-5 w-5 accent-accent"
+                      />
+                      Move into {envelope?.name}
+                    </label>
+                  </fieldset>
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
+                    <label className="block min-w-0 flex-1 text-sm font-medium text-ink">
+                      {moveDirection === "out" ? "To envelope" : "From envelope"}
+                      <select
+                        value={moveOtherId}
+                        onChange={(e) =>
+                          setMoveOtherId(e.target.value === "" ? "" : Number(e.target.value))
+                        }
+                        required
+                        className="input-field mt-1"
+                      >
+                        <option value="">Choose…</option>
+                        {otherEnvelopes.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.name} ({formatMoney(o.balance_cents)})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block w-full text-sm font-medium text-ink sm:w-40">
+                      Amount
+                      <input
+                        value={moveAmount}
+                        onChange={(e) => setMoveAmount(e.target.value)}
+                        placeholder="0.00"
+                        inputMode="decimal"
+                        className="input-field mt-1"
+                      />
+                    </label>
+                  </div>
+                  <label className="block text-sm font-medium text-ink">
+                    Note (optional)
+                    <input
+                      value={moveNote}
+                      onChange={(e) => setMoveNote(e.target.value)}
+                      maxLength={500}
+                      autoComplete="off"
+                      className="input-field mt-1"
+                    />
+                  </label>
+                  <div className="flex flex-col gap-3 sm:flex-row">
+                    <button
+                      type="submit"
+                      disabled={
+                        moveBusy ||
+                        moveOtherId === "" ||
+                        Math.round(parseFloat(moveAmount.replace(/[^0-9.]/g, "") || "0") * 100) <= 0
+                      }
+                      className="btn-primary w-full touch-manipulation sm:w-auto"
+                    >
+                      {moveBusy ? "Moving…" : "Move money"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMoveOpen(false)}
+                      className="btn-ghost w-full touch-manipulation sm:w-auto"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          ) : null}
+          {!canEdit ? (
             <p className="mt-4 text-sm text-muted">
               You don’t have permission to add transactions here.
             </p>
-          )}
+          ) : null}
         </section>
 
         {error && (
@@ -695,9 +886,36 @@ export function EnvelopeDetail() {
           <h2 className="font-display text-base font-semibold text-ink sm:text-lg">
             Activity
           </h2>
+          <form
+            role="search"
+            className="mt-3 flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setActiveSearch(search.trim());
+            }}
+          >
+            <label className="sr-only" htmlFor="activity-search">
+              Search descriptions
+            </label>
+            <input
+              id="activity-search"
+              type="search"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                if (e.target.value === "") setActiveSearch("");
+              }}
+              placeholder="Search descriptions"
+              maxLength={100}
+              className="input-field min-w-0 flex-1"
+            />
+            <button type="submit" className="btn-secondary shrink-0 touch-manipulation">
+              Search
+            </button>
+          </form>
           {transactions.length === 0 ? (
             <p className="neon-panel mt-4 rounded-xl border border-dashed border-border bg-paper/50 px-4 py-8 text-center text-muted dark:border-[rgba(0,245,255,0.45)] dark:bg-black/30 dark:text-[#d4c4f0]">
-              No transactions yet.
+              {activeSearch ? `Nothing matches “${activeSearch}”.` : "No transactions yet."}
             </p>
           ) : (
             <ul className="neon-panel mt-4 divide-y divide-border rounded-2xl border border-border bg-card">
@@ -810,25 +1028,33 @@ export function EnvelopeDetail() {
                             </span>
                           )}
                         </p>
+                        {t.is_transfer ? (
+                          <p className="mt-0.5 break-words text-xs font-medium text-muted">
+                            {t.amount_cents < 0 ? "Moved to " : "Moved from "}
+                            {t.transfer_other_envelope_name ?? "a private envelope"}
+                          </p>
+                        ) : null}
                         <p className="mt-0.5 break-words text-xs text-muted">
                           {new Date(t.created_at).toLocaleDateString()} ·{" "}
                           {t.recorded_by_username}
                         </p>
                         {canEdit ? (
                           <div className="mt-3 flex flex-wrap gap-3">
-                            <button
-                              type="button"
-                              onClick={() => startEdit(t)}
-                              className="text-sm font-medium text-accent hover:underline"
-                            >
-                              Edit
-                            </button>
+                            {!t.is_transfer ? (
+                              <button
+                                type="button"
+                                onClick={() => startEdit(t)}
+                                className="text-sm font-medium text-accent hover:underline"
+                              >
+                                Edit
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               onClick={() => void deleteTransaction(t.id)}
                               className="text-sm font-medium text-red-700 hover:underline dark:text-red-400"
                             >
-                              Delete
+                              {t.is_transfer ? "Undo move" : "Delete"}
                             </button>
                           </div>
                         ) : null}
@@ -847,6 +1073,18 @@ export function EnvelopeDetail() {
               ))}
             </ul>
           )}
+          {nextCursor ? (
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => void loadMore()}
+                className="btn-secondary touch-manipulation"
+              >
+                {loadingMore ? "Loading…" : "Show older activity"}
+              </button>
+            </div>
+          ) : null}
         </section>
       </main>
     </div>
