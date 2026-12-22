@@ -49,7 +49,7 @@ function migrate(db: Database.Database): void {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       name TEXT NOT NULL,
       opening_balance_cents INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
 
     CREATE TABLE IF NOT EXISTS transactions (
@@ -58,7 +58,7 @@ function migrate(db: Database.Database): void {
       envelope_id INTEGER NOT NULL REFERENCES envelopes(id) ON DELETE CASCADE,
       amount_cents INTEGER NOT NULL,
       note TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
 
     CREATE INDEX IF NOT EXISTS idx_envelopes_user ON envelopes(user_id);
@@ -75,6 +75,23 @@ function migrate(db: Database.Database): void {
   migrateDashboardEnvelopeOrder(db);
   migrateEnvelopeAssignedUser(db);
   migrateUserTokenVersion(db);
+  migrateTimestampsToIsoUtc(db);
+}
+
+/**
+ * Older rows were stored by SQLite's datetime('now') as "YYYY-MM-DD HH:MM:SS"
+ * (UTC, but with no zone marker), which browsers read as local time: evening
+ * entries showed the next day, and they sorted wrongly next to ISO dates.
+ * Rewrite them once as ISO 8601 UTC ("…T…Z"). Safe to run repeatedly.
+ */
+function migrateTimestampsToIsoUtc(db: Database.Database): void {
+  for (const table of ["transactions", "envelopes"] as const) {
+    db.prepare(
+      `UPDATE ${table}
+       SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at)
+       WHERE created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]*'`
+    ).run();
+  }
 }
 
 /** Shared = visible to whole household; private = only creator (same household). */

@@ -1046,10 +1046,11 @@ export function createRouter(db: Database.Database): Router {
       }
     }
 
+    const createdAtIso = new Date().toISOString();
     const info = db
       .prepare(
-        `INSERT INTO envelopes (user_id, household_id, name, opening_balance_cents, is_shared, owner_user_id, assigned_user_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO envelopes (user_id, household_id, name, opening_balance_cents, is_shared, owner_user_id, assigned_user_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         user.id,
@@ -1058,7 +1059,8 @@ export function createRouter(db: Database.Database): Router {
         opening_balance_cents,
         isShared,
         ownerId,
-        assignedIdSql
+        assignedIdSql,
+        createdAtIso
       );
     const id = Number(info.lastInsertRowid);
     const ownerRow = db
@@ -1076,7 +1078,7 @@ export function createRouter(db: Database.Database): Router {
         name,
         opening_balance_cents,
         balance_cents: opening_balance_cents,
-        created_at: new Date().toISOString(),
+        created_at: createdAtIso,
         shared_with_household: shared,
         created_by_user_id: user.id,
         owner_user_id: ownerId,
@@ -1484,19 +1486,13 @@ export function createRouter(db: Database.Database): Router {
       return;
     }
     const signed = type === "flow" ? amount_cents : -amount_cents;
-    const info = createdAt
-      ? db
-          .prepare(
-            `INSERT INTO transactions (user_id, envelope_id, amount_cents, note, created_at)
-            VALUES (?, ?, ?, ?, ?)`
-          )
-          .run(user.id, id, signed, note, createdAt)
-      : db
-          .prepare(
-            `INSERT INTO transactions (user_id, envelope_id, amount_cents, note)
-            VALUES (?, ?, ?, ?)`
-          )
-          .run(user.id, id, signed, note);
+    // Always store ISO 8601 UTC ("…Z") so every client reads the same moment.
+    const info = db
+      .prepare(
+        `INSERT INTO transactions (user_id, envelope_id, amount_cents, note, created_at)
+        VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(user.id, id, signed, note, createdAt ?? new Date().toISOString());
     const txId = Number(info.lastInsertRowid);
     const sumRow = db
       .prepare(
