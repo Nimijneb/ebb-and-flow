@@ -12,6 +12,12 @@ import {
 } from "./auth.js";
 import { newInviteCode, normalizeInviteCode } from "./invite.js";
 import {
+  loginRetryAfterSeconds,
+  recordLoginFailure,
+  recordLoginSuccess,
+} from "./loginThrottle.js";
+import { passwordProblem } from "./passwordPolicy.js";
+import {
   createDeviceSession,
   rotateRefreshToken,
   revokeDeviceSession,
@@ -243,6 +249,15 @@ const authRouteLimiter = rateLimit({
 // user-enumeration timing side-channel.
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync("constant-time-placeholder", 12);
 
+/** Admin account management: generous, but bounded per client IP. */
+const adminRouteLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests; try again shortly." },
+});
+
 /** Token renewal happens every 15 minutes per open device, so it gets its own, looser budget. */
 const refreshRouteLimiter = rateLimit({
   windowMs: 60_000,
@@ -251,6 +266,30 @@ const refreshRouteLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: "Too many requests; try again shortly." },
 });
+
+/** Password changes check the current password, so they share the sign-in budget idea. */
+const passwordChangeLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many password attempts; try again in a few minutes." },
+});
+
+function clientIp(req: Request): string {
+  return req.ip ?? req.socket.remoteAddress ?? "unknown";
+}
+
+function rejectWeakPassword(
+  res: Response,
+  password: string,
+  username?: string
+): boolean {
+  const problem = passwordProblem(password, username);
+  if (!problem) return false;
+  res.status(400).json({ error: problem });
+  return true;
+}
 
 const registerRouteLimiter = rateLimit({
   windowMs: 60_000,
@@ -392,6 +431,7 @@ export function createRouter(db: Database.Database): Router {
         }
         const { username, password } = parsed.data;
         const userNorm = username.trim().toLowerCase();
+        if (rejectWeakPassword(res, password, userNorm)) return;
         const rawInvite = parsed.data.invite_code;
         const inviteNorm =
           rawInvite && rawInvite.trim().length > 0
@@ -465,6 +505,17 @@ export function createRouter(db: Database.Database): Router {
       }
       const { username, password } = parsed.data;
       const userNorm = username.trim().toLowerCase();
+      const ip = clientIp(req);
+      const wait = loginRetryAfterSeconds(userNorm, ip);
+      if (wait > 0) {
+        res.setHeader("Retry-After", String(wait));
+        res.status(429).json({
+          error: `Too many failed sign-ins for this account. Try again in ${
+            wait >= 60 ? `${Math.ceil(wait / 60)} minute${wait >= 120 ? "s" : ""}` : `${wait} seconds`
+          }.`,
+        });
+        return;
+      }
       const row = db
         .prepare(
           "SELECT id, username, password_hash, household_id, token_version FROM users WHERE username = ?"
@@ -483,9 +534,11 @@ export function createRouter(db: Database.Database): Router {
         row?.password_hash ?? DUMMY_PASSWORD_HASH
       );
       if (!row || !passwordOk) {
+        recordLoginFailure(userNorm, ip);
         res.status(401).json({ error: "Invalid username or password" });
         return;
       }
+      recordLoginSuccess(userNorm, ip);
       if (row.household_id == null) {
         res.status(500).json({ error: "Account data incomplete" });
         return;
@@ -570,7 +623,7 @@ export function createRouter(db: Database.Database): Router {
     res.json({ signed_in_devices: countDeviceSessions(db, user.id) });
   });
 
-  r.post("/api/admin/users", authRouteLimiter, authMiddleware, async (req, res, next) => {
+  r.post("/api/admin/users", adminRouteLimiter, authMiddleware, async (req, res, next) => {
     const { user } = req as AuthedRequest;
     if (!user.isAdmin) {
       res.status(403).json({ error: "Only an administrator can create accounts." });
@@ -583,6 +636,7 @@ export function createRouter(db: Database.Database): Router {
     }
     const { username, password, is_admin: makeAdmin } = parsed.data;
     const userNorm = username.trim().toLowerCase();
+    if (rejectWeakPassword(res, password, userNorm)) return;
     try {
       const hash = await bcrypt.hash(password, 12);
       const adminFlag = makeAdmin === true ? 1 : 0;
@@ -614,7 +668,7 @@ export function createRouter(db: Database.Database): Router {
     }
   });
 
-  r.patch("/api/admin/users/:id", authRouteLimiter, authMiddleware, (req, res) => {
+  r.patch("/api/admin/users/:id", adminRouteLimiter, authMiddleware, (req, res) => {
     const { user } = req as AuthedRequest;
     if (!user.isAdmin) {
       res.status(403).json({ error: "Only an administrator can change admin status." });
@@ -682,7 +736,7 @@ export function createRouter(db: Database.Database): Router {
 
   r.patch(
     "/api/admin/users/:id/password",
-    authRouteLimiter,
+    adminRouteLimiter,
     authMiddleware,
     async (req, res, next) => {
       try {
@@ -704,12 +758,15 @@ export function createRouter(db: Database.Database): Router {
           return;
         }
         const target = db
-          .prepare("SELECT id, household_id FROM users WHERE id = ?")
-          .get(targetId) as { id: number; household_id: number | null } | undefined;
+          .prepare("SELECT id, household_id, username FROM users WHERE id = ?")
+          .get(targetId) as
+          | { id: number; household_id: number | null; username: string }
+          | undefined;
         if (!target || target.household_id !== user.householdId) {
           res.status(404).json({ error: "User not found in your household." });
           return;
         }
+        if (rejectWeakPassword(res, parsed.data.new_password, target.username)) return;
         const hash = await bcrypt.hash(parsed.data.new_password, 12);
         db.prepare(
           "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?"
@@ -729,7 +786,7 @@ export function createRouter(db: Database.Database): Router {
     });
   });
 
-  r.patch("/api/me/password", authMiddleware, async (req, res, next) => {
+  r.patch("/api/me/password", passwordChangeLimiter, authMiddleware, async (req, res, next) => {
     try {
       const { user } = req as AuthedRequest;
       const parsed = patchPasswordSchema.safeParse(req.body);
@@ -738,6 +795,7 @@ export function createRouter(db: Database.Database): Router {
         return;
       }
       const { current_password, new_password } = parsed.data;
+      if (rejectWeakPassword(res, new_password, user.username)) return;
       if (current_password === new_password) {
         res.status(400).json({
           error: "New password must be different from the current password.",

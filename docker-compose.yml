@@ -5,13 +5,18 @@ services:
     restart: unless-stopped
     init: true
     ports:
-      - "4000:4000"
+      # Localhost only by default. Set BIND_ADDRESS=0.0.0.0 in .env to reach it
+      # from other devices on your network (ideally through a TLS reverse proxy).
+      - "${BIND_ADDRESS:-127.0.0.1}:4000:4000"
     environment:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       ADMIN_USERNAME: ${ADMIN_USERNAME:?Set ADMIN_USERNAME in .env}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
       PORT: "4000"
       DATABASE_PATH: /data/envelopes.db
+      # Number of reverse proxies in front of the app (usually 1). Leave empty
+      # if browsers connect directly.
+      TRUST_PROXY: ${TRUST_PROXY:-}
     volumes:
       - envelope_budget_data:/data
 
