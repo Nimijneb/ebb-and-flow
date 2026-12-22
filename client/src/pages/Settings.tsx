@@ -30,6 +30,7 @@ export function Settings() {
   const [adminStatusSavingId, setAdminStatusSavingId] = useState<number | null>(
     null
   );
+  const [accessSavingId, setAccessSavingId] = useState<number | null>(null);
 
   useEffect(() => {
     if (user?.id == null) return;
@@ -158,6 +159,33 @@ export function Settings() {
     }
   }
 
+  async function setMemberAccess(memberId: number, username: string, disabled: boolean) {
+    if (!user?.is_admin) return;
+    if (
+      disabled &&
+      !window.confirm(
+        `Turn off access for ${username}?\n\nThey'll be signed out on every device and can't sign in until you turn access back on. Their transactions stay in the history, and their schedules pause.`
+      )
+    ) {
+      return;
+    }
+    setAccessSavingId(memberId);
+    setError(null);
+    setInfo(null);
+    try {
+      await api(`/api/admin/users/${memberId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ disabled }),
+      });
+      await refreshUser();
+      setInfo(disabled ? `${username} can no longer sign in.` : `${username} can sign in again.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not change access");
+    } finally {
+      setAccessSavingId(null);
+    }
+  }
+
   async function changeMyPassword(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
@@ -250,7 +278,7 @@ export function Settings() {
   }
 
   const adminMemberCount = user?.household
-    ? user.household.members.filter((m) => m.is_admin).length
+    ? user.household.members.filter((m) => m.is_admin && !m.disabled).length
     : 0;
   const soleAdminInHousehold = adminMemberCount === 1;
 
@@ -372,6 +400,8 @@ export function Settings() {
                   </button>
                 </div>
               </div>
+              {/* The invite code only matters when open registration is on. */}
+              {user.open_registration ? (
               <div className="mt-6 rounded-xl border border-border bg-paper/70 p-3 dark:bg-black/25">
                 <p className="text-xs font-medium uppercase tracking-wide text-muted">
                   Household invite code
@@ -401,6 +431,7 @@ export function Settings() {
                   </p>
                 )}
               </div>
+              ) : null}
             </section>
 
             <section className="neon-panel mb-8 rounded-2xl border border-border bg-card p-4 shadow-sm sm:mb-10 sm:p-6">
@@ -649,6 +680,11 @@ export function Settings() {
                             {m.id === user.id ? (
                               <span className="ml-1 text-muted">(you)</span>
                             ) : null}
+                            {m.disabled ? (
+                              <span className="ml-1.5 text-xs font-medium text-warm">
+                                access off
+                              </span>
+                            ) : null}
                           </span>
                           {user.is_admin ? (
                             <label className="flex shrink-0 cursor-pointer items-center gap-2 text-xs text-muted">
@@ -703,6 +739,24 @@ export function Settings() {
                               {resetPasswordBusyId === m.id
                                 ? "Resetting…"
                                 : "Reset password"}
+                            </button>
+                          </div>
+                        ) : null}
+                        {user.is_admin && m.id !== user.id ? (
+                          <div className="mt-2 sm:flex sm:justify-end">
+                            <button
+                              type="button"
+                              disabled={accessSavingId === m.id || (lockLastAdmin && !m.disabled)}
+                              onClick={() =>
+                                void setMemberAccess(m.id, m.username, !m.disabled)
+                              }
+                              className="btn-secondary w-full touch-manipulation sm:w-auto"
+                            >
+                              {accessSavingId === m.id
+                                ? "Saving…"
+                                : m.disabled
+                                  ? "Turn access back on"
+                                  : "Turn off access"}
                             </button>
                           </div>
                         ) : null}

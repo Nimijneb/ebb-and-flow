@@ -76,6 +76,15 @@ function migrate(db: Database.Database): void {
   migrateEnvelopeAssignedUser(db);
   migrateUserTokenVersion(db);
   migrateTimestampsToIsoUtc(db);
+  migrateUserDisabled(db);
+}
+
+/** Admins can turn a member's access off without deleting their history. */
+function migrateUserDisabled(db: Database.Database): void {
+  const userCols = tableInfo(db, "users");
+  if (!userCols.some((c) => c.name === "disabled_at")) {
+    db.exec("ALTER TABLE users ADD COLUMN disabled_at TEXT");
+  }
 }
 
 /**

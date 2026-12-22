@@ -18,28 +18,11 @@
     />
     <meta name="color-scheme" content="light dark" />
     <title>Ebb and Flow</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&display=swap"
-      rel="stylesheet"
-    />
+    <!-- Applies the saved light/dark theme before first paint (external file:
+         the Content-Security-Policy blocks inline scripts). -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
-    <script>
-      (function () {
-        try {
-          var k = "envelope-budget-theme";
-          var s = localStorage.getItem(k);
-          if (s === "dark") document.documentElement.classList.add("dark");
-          else if (s === "light") document.documentElement.classList.remove("dark");
-          else if (window.matchMedia("(prefers-color-scheme: dark)").matches)
-            document.documentElement.classList.add("dark");
-          document.documentElement.style.colorScheme =
-            document.documentElement.classList.contains("dark") ? "dark" : "light";
-        } catch (e) {}
-      })();
-    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

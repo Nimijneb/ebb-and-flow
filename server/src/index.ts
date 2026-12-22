@@ -76,8 +76,16 @@ app.use(
         "script-src": ["'self'"],
         "style-src": ["'self'"],
         "img-src": ["'self'", "data:"],
+        "font-src": ["'self'"],
         "connect-src": ["'self'"],
         "object-src": ["'none'"],
+        "frame-ancestors": ["'none'"],
+        "form-action": ["'self'"],
+        // Helmet adds upgrade-insecure-requests by default, which makes
+        // browsers fetch the app's own scripts over https:// and leaves a blank
+        // page when it's opened by plain http:// on a home network. With TLS in
+        // front, every request is already https, so it isn't needed.
+        "upgrade-insecure-requests": null,
       },
     },
   })

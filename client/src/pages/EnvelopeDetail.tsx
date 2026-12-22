@@ -402,9 +402,9 @@ export function EnvelopeDetail() {
                         variant="plain"
                         content={
                           <span>
-                            Administrator-only: sets the total by adjusting
-                            opening balance without new transactions. Others
-                            change balance via Ebb and Flow below.
+                            Administrator-only: sets the total and records the
+                            difference as a &ldquo;Balance adjustment&rdquo; in the
+                            history. Others change balance via Ebb and Flow below.
                           </span>
                         }
                       >

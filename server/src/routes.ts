@@ -71,7 +71,7 @@ const envelopeCreateSchema = z.object({
 const envelopePatchSchema = z
   .object({
     name: z.string().min(1).max(120).optional(),
-    /** Set envelope total to this amount (opening balance is adjusted; transactions unchanged). */
+    /** Set envelope total to this amount; recorded as a "Balance adjustment" transaction. */
     current_balance_cents: z.number().int().min(-999_999_999_99).max(999_999_999_99).optional(),
     /** Shared envelopes only: household admin sets who may edit (non-admins). */
     assigned_user_id: z.number().int().positive().optional(),
@@ -124,9 +124,15 @@ const createMemberSchema = z.object({
   is_admin: z.boolean().optional(),
 });
 
-const patchMemberAdminSchema = z.object({
-  is_admin: z.boolean(),
-});
+const patchMemberSchema = z
+  .object({
+    is_admin: z.boolean().optional(),
+    /** true turns the member's access off (signs them out everywhere); false turns it back on. */
+    disabled: z.boolean().optional(),
+  })
+  .refine((d) => d.is_admin !== undefined || d.disabled !== undefined, {
+    message: "Provide is_admin or disabled",
+  });
 
 const patchPasswordSchema = z.object({
   current_password: z.string().min(8).max(128),
@@ -178,7 +184,7 @@ function refreshTokenFrom(req: Request): string | undefined {
 
 const dashboardEnvelopeOrderSchema = z.object({
   /** Every envelope id the user can see on the dashboard, in the desired order, each exactly once. */
-  envelope_ids: z.array(z.number().int().positive()),
+  envelope_ids: z.array(z.number().int().positive()).max(1000),
 });
 
 /** Apply saved per-user order; unknown envelopes keep the caller’s order (typically newest first). */
@@ -319,7 +325,7 @@ function createAuthMiddleware(db: Database.Database) {
     }
     const urow = db
       .prepare(
-        "SELECT household_id, is_admin, username, token_version FROM users WHERE id = ?"
+        "SELECT household_id, is_admin, username, token_version, disabled_at FROM users WHERE id = ?"
       )
       .get(payload.sub) as
       | {
@@ -327,9 +333,10 @@ function createAuthMiddleware(db: Database.Database) {
           is_admin: number;
           username: string;
           token_version: number;
+          disabled_at: string | null;
         }
       | undefined;
-    if (!urow || urow.household_id == null) {
+    if (!urow || urow.household_id == null || urow.disabled_at != null) {
       res.status(401).json({ error: "Unauthorized" });
       return;
     }
@@ -355,7 +362,7 @@ function householdPayload(
   id: number;
   name: string;
   invite_code: string;
-  members: { id: number; username: string; is_admin: boolean }[];
+  members: { id: number; username: string; is_admin: boolean; disabled: boolean }[];
 } {
   const h = db
     .prepare("SELECT id, name, invite_code FROM households WHERE id = ?")
@@ -367,10 +374,15 @@ function householdPayload(
   }
   const members = db
     .prepare(
-      `SELECT id, username, is_admin FROM users WHERE household_id = ?
+      `SELECT id, username, is_admin, disabled_at FROM users WHERE household_id = ?
        ORDER BY username COLLATE NOCASE`
     )
-    .all(householdId) as { id: number; username: string; is_admin: number }[];
+    .all(householdId) as {
+    id: number;
+    username: string;
+    is_admin: number;
+    disabled_at: string | null;
+  }[];
   return {
     id: h.id,
     name: h.name,
@@ -379,6 +391,7 @@ function householdPayload(
       id: m.id,
       username: m.username,
       is_admin: m.is_admin === 1,
+      disabled: m.disabled_at != null,
     })),
   };
 }
@@ -392,6 +405,8 @@ function userMePayload(
   id: number;
   username: string;
   is_admin: boolean;
+  /** Joining with the household invite code only works when this is on. */
+  open_registration: boolean;
   household: ReturnType<typeof householdPayload>;
 } {
   const row = db
@@ -402,6 +417,7 @@ function userMePayload(
     id: userId,
     username,
     is_admin,
+    open_registration: process.env.ALLOW_OPEN_REGISTRATION === "true",
     household: householdPayload(db, householdId),
   };
 }
@@ -523,7 +539,7 @@ export function createRouter(db: Database.Database): Router {
       }
       const row = db
         .prepare(
-          "SELECT id, username, password_hash, household_id, token_version FROM users WHERE username = ?"
+          "SELECT id, username, password_hash, household_id, token_version, disabled_at FROM users WHERE username = ?"
         )
         .get(userNorm) as
         | {
@@ -532,6 +548,7 @@ export function createRouter(db: Database.Database): Router {
             password_hash: string;
             household_id: number | null;
             token_version: number;
+            disabled_at: string | null;
           }
         | undefined;
       const passwordOk = await bcrypt.compare(
@@ -544,6 +561,12 @@ export function createRouter(db: Database.Database): Router {
         return;
       }
       recordLoginSuccess(userNorm, ip);
+      if (row.disabled_at != null) {
+        res.status(403).json({
+          error: "This account has been turned off. Ask your household administrator.",
+        });
+        return;
+      }
       if (row.household_id == null) {
         res.status(500).json({ error: "Account data incomplete" });
         return;
@@ -581,11 +604,18 @@ export function createRouter(db: Database.Database): Router {
       return;
     }
     const urow = db
-      .prepare("SELECT username, household_id, token_version FROM users WHERE id = ?")
+      .prepare(
+        "SELECT username, household_id, token_version, disabled_at FROM users WHERE id = ?"
+      )
       .get(rotated.userId) as
-      | { username: string; household_id: number | null; token_version: number }
+      | {
+          username: string;
+          household_id: number | null;
+          token_version: number;
+          disabled_at: string | null;
+        }
       | undefined;
-    if (!urow?.household_id) {
+    if (!urow?.household_id || urow.disabled_at != null) {
       clearRefreshCookie(req, res);
       res.status(401).json({ error: "Unauthorized" });
       return;
@@ -676,7 +706,7 @@ export function createRouter(db: Database.Database): Router {
   r.patch("/api/admin/users/:id", adminRouteLimiter, authMiddleware, (req, res) => {
     const { user } = req as AuthedRequest;
     if (!user.isAdmin) {
-      res.status(403).json({ error: "Only an administrator can change admin status." });
+      res.status(403).json({ error: "Only an administrator can change members." });
       return;
     }
     const targetId = Number(req.params.id);
@@ -684,16 +714,16 @@ export function createRouter(db: Database.Database): Router {
       res.status(400).json({ error: "Invalid user id." });
       return;
     }
-    const parsed = patchMemberAdminSchema.safeParse(req.body);
+    const parsed = patchMemberSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.flatten() });
       return;
     }
-    const { is_admin: nextAdmin } = parsed.data;
+    const { is_admin: nextAdmin, disabled: nextDisabled } = parsed.data;
 
     const target = db
       .prepare(
-        "SELECT id, username, household_id, is_admin FROM users WHERE id = ?"
+        "SELECT id, username, household_id, is_admin, disabled_at FROM users WHERE id = ?"
       )
       .get(targetId) as
       | {
@@ -701,6 +731,7 @@ export function createRouter(db: Database.Database): Router {
           username: string;
           household_id: number | null;
           is_admin: number;
+          disabled_at: string | null;
         }
       | undefined;
 
@@ -709,12 +740,15 @@ export function createRouter(db: Database.Database): Router {
       return;
     }
 
-    const wasAdmin = target.is_admin === 1;
-    if (wasAdmin && !nextAdmin) {
+    const wasAdmin = target.is_admin === 1 && target.disabled_at == null;
+    const willBeAdmin =
+      (nextAdmin ?? target.is_admin === 1) &&
+      !(nextDisabled ?? target.disabled_at != null);
+    if (wasAdmin && !willBeAdmin) {
       const otherAdmins = db
         .prepare(
           `SELECT COUNT(*) AS n FROM users
-           WHERE household_id = ? AND is_admin = 1 AND id != ?`
+           WHERE household_id = ? AND is_admin = 1 AND disabled_at IS NULL AND id != ?`
         )
         .get(user.householdId, targetId) as { n: number };
       if (otherAdmins.n === 0) {
@@ -725,16 +759,38 @@ export function createRouter(db: Database.Database): Router {
         return;
       }
     }
+    if (nextDisabled === true && targetId === user.id) {
+      res.status(400).json({ error: "You can't turn off your own account." });
+      return;
+    }
 
-    db.prepare("UPDATE users SET is_admin = ? WHERE id = ?").run(
-      nextAdmin ? 1 : 0,
-      targetId
-    );
+    db.transaction(() => {
+      if (nextAdmin !== undefined) {
+        db.prepare("UPDATE users SET is_admin = ? WHERE id = ?").run(
+          nextAdmin ? 1 : 0,
+          targetId
+        );
+      }
+      if (nextDisabled === true && target.disabled_at == null) {
+        // Sign them out everywhere right away.
+        db.prepare(
+          `UPDATE users SET disabled_at = ?, token_version = token_version + 1 WHERE id = ?`
+        ).run(new Date().toISOString(), targetId);
+        revokeAllRefreshTokensForUser(db, targetId);
+      } else if (nextDisabled === false) {
+        db.prepare("UPDATE users SET disabled_at = NULL WHERE id = ?").run(targetId);
+      }
+    })();
+
+    const after = db
+      .prepare("SELECT is_admin, disabled_at FROM users WHERE id = ?")
+      .get(targetId) as { is_admin: number; disabled_at: string | null };
     res.json({
       user: {
         id: targetId,
         username: target.username,
-        is_admin: nextAdmin,
+        is_admin: after.is_admin === 1,
+        disabled: after.disabled_at != null,
       },
     });
   });
@@ -1025,7 +1081,7 @@ export function createRouter(db: Database.Database): Router {
           return;
         }
         const member = db
-          .prepare("SELECT id FROM users WHERE id = ? AND household_id = ?")
+          .prepare("SELECT id FROM users WHERE id = ? AND household_id = ? AND disabled_at IS NULL")
           .get(assigned_user_id, user.householdId) as { id: number } | undefined;
         if (!member) {
           res.status(400).json({
@@ -1281,7 +1337,7 @@ export function createRouter(db: Database.Database): Router {
       }
       const newAssignee = parsed.data.assigned_user_id!;
       const member = db
-        .prepare("SELECT id FROM users WHERE id = ? AND household_id = ?")
+        .prepare("SELECT id FROM users WHERE id = ? AND household_id = ? AND disabled_at IS NULL")
         .get(newAssignee, user.householdId) as { id: number } | undefined;
       if (!member) {
         res.status(400).json({ error: "User is not in this household." });
@@ -1317,7 +1373,7 @@ export function createRouter(db: Database.Database): Router {
         if (!user.isAdmin) {
           res.status(403).json({
             error:
-              "Only an administrator can set the balance without recording transactions.",
+              "Only an administrator can set the balance directly.",
           });
           return;
         }
@@ -1326,13 +1382,22 @@ export function createRouter(db: Database.Database): Router {
       if (parsed.data.name !== undefined) {
         newName = parsed.data.name.trim();
       }
-      let newOpening = row.opening_balance_cents;
-      if (parsed.data.current_balance_cents !== undefined) {
-        newOpening = parsed.data.current_balance_cents - row.tx_sum;
-      }
       db.prepare(
-        `UPDATE envelopes SET name = ?, opening_balance_cents = ? WHERE id = ? AND household_id = ?`
-      ).run(newName, newOpening, id, user.householdId);
+        `UPDATE envelopes SET name = ? WHERE id = ? AND household_id = ?`
+      ).run(newName, id, user.householdId);
+      if (parsed.data.current_balance_cents !== undefined) {
+        // Record the change as a visible transaction by this admin instead of
+        // silently rewriting the opening balance, so history shows who changed
+        // the money and when.
+        const diff =
+          parsed.data.current_balance_cents - (row.opening_balance_cents + row.tx_sum);
+        if (diff !== 0) {
+          db.prepare(
+            `INSERT INTO transactions (user_id, envelope_id, amount_cents, note, created_at)
+             VALUES (?, ?, ?, ?, ?)`
+          ).run(user.id, id, diff, "Balance adjustment", new Date().toISOString());
+        }
+      }
     }
 
     const out = db

@@ -13,13 +13,15 @@ export type Household = {
   id: number;
   name: string;
   invite_code: string;
-  members: { id: number; username: string; is_admin: boolean }[];
+  members: { id: number; username: string; is_admin: boolean; disabled: boolean }[];
 };
 
 export type User = {
   id: number;
   username: string;
   is_admin: boolean;
+  /** Joining with the invite code only works when the server allows registration. */
+  open_registration?: boolean;
   household: Household;
 };
 

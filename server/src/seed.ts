@@ -12,7 +12,8 @@ function adminUsernameFromEnv(): string | undefined {
 /**
  * If ADMIN_USERNAME (or legacy ADMIN_EMAIL) and ADMIN_PASSWORD are set:
  * - Creates the admin user + household when missing
- * - If that username already exists, sets is_admin = 1 (password unchanged)
+ * - If that username already exists, leaves it alone, except restoring admin
+ *   when its household has no administrator (password never changed)
  */
 export function seedAdminFromEnv(db: Database.Database): void {
   const username = adminUsernameFromEnv();
@@ -32,7 +33,23 @@ export function seedAdminFromEnv(db: Database.Database): void {
     .get(username) as { id: number; household_id: number | null } | undefined;
 
   if (row) {
-    db.prepare("UPDATE users SET is_admin = 1 WHERE id = ?").run(row.id);
+    // The account already exists. Don't touch its password, and don't undo a
+    // deliberate demotion on every restart: only restore admin when its
+    // household has no administrator at all (a recovery path).
+    const admins =
+      row.household_id == null
+        ? 0
+        : (
+            db
+              .prepare(
+                "SELECT COUNT(*) AS n FROM users WHERE household_id = ? AND is_admin = 1 AND disabled_at IS NULL"
+              )
+              .get(row.household_id) as { n: number }
+          ).n;
+    if (admins === 0) {
+      db.prepare("UPDATE users SET is_admin = 1, disabled_at = NULL WHERE id = ?").run(row.id);
+      console.log(`Household had no administrator; restored admin for: ${username}`);
+    }
     if (row.household_id == null) {
       const code = newInviteCode();
       const info = db
@@ -44,7 +61,9 @@ export function seedAdminFromEnv(db: Database.Database): void {
         row.id
       );
     }
-    console.log(`Admin role ensured for existing user: ${username}`);
+    console.log(
+      "ADMIN_USERNAME already exists; ADMIN_PASSWORD is not used and can be removed from your environment."
+    );
     return;
   }
 

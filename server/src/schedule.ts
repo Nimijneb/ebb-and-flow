@@ -24,10 +24,11 @@ export type ScheduleTiming = {
 /**
  * SQL condition (aliases s, e, u) that matches the app's edit rule
  * (`canEditEnvelope`): shared envelopes by an admin or the assigned member,
- * private envelopes by their owner. Same household only.
+ * private envelopes by their owner. Same household only; turned-off members' schedules pause.
  */
 export const SCHEDULE_CAN_RUN_SQL = `(
   e.household_id = u.household_id
+  AND u.disabled_at IS NULL
   AND (
     (e.is_shared = 1 AND (u.is_admin = 1 OR COALESCE(e.assigned_user_id, e.user_id) = s.user_id))
     OR (e.is_shared = 0 AND COALESCE(e.owner_user_id, e.user_id) = s.user_id)
@@ -147,9 +148,9 @@ export function runDueSchedules(db: Database.Database, now: Date = new Date()): 
       )
       .all() as ScheduleRow[];
 
-    // Schedules that can't run right now (envelope reassigned) restart from
-    // today, so if they become runnable again they don't back-date the months
-    // they were skipped.
+    // Schedules that can't run right now (envelope reassigned, member turned
+    // off) restart from today, so if they become runnable again they don't
+    // back-date the months they were skipped.
     db.prepare(
       `UPDATE scheduled_transactions SET active_from = ?
        WHERE enabled = 1 AND (active_from IS NULL OR active_from < ?)
