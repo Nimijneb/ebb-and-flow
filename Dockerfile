@@ -1,6 +1,6 @@
 # Official library image via AWS Public ECR mirror — avoids Docker Hub anonymous
 # rate limits (429) in CI (e.g. GitHub Actions).
-FROM public.ecr.aws/docker/library/node:22-alpine AS deps
+FROM public.ecr.aws/docker/library/node:26-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json server/
@@ -17,7 +17,7 @@ RUN rm -rf server/public && cp -r client/dist server/public
 # Production-only dependencies for the server. Build tools (Vite, TypeScript,
 # tsx, Tailwind) and client libraries are bundled at build time, so they are
 # neither needed nor shipped at runtime.
-FROM public.ecr.aws/docker/library/node:22-alpine AS prod-deps
+FROM public.ecr.aws/docker/library/node:26-alpine AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json server/
@@ -25,7 +25,7 @@ COPY client/package.json client/
 RUN npm ci --omit=dev --workspace server --no-audit --no-fund \
   && npm cache clean --force
 
-FROM public.ecr.aws/docker/library/node:22-alpine AS runner
+FROM public.ecr.aws/docker/library/node:26-alpine AS runner
 WORKDIR /app
 # Pick up Alpine security fixes published since the base image was built.
 RUN apk upgrade --no-cache \
