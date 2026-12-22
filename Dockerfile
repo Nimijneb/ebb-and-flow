@@ -35,6 +35,11 @@ ARG APP_UID=101
 ARG APP_GID=101
 WORKDIR /app
 # Pick up Alpine security fixes published since the base image was built.
+RUN echo "== base" && grep -E ":1[0-9][0-9]:" /etc/passwd /etc/group || true
+RUN apk upgrade --no-cache \
+  && apk add --no-cache tzdata \
+  && echo "== after apk" && grep -E ":1[0-9][0-9]:" /etc/passwd /etc/group; \
+  addgroup -S tmpcheck && adduser -S -G tmpcheck tmpcheck && id tmpcheck; false
 RUN apk upgrade --no-cache \
   && apk add --no-cache tzdata \
   && addgroup -S -g "$APP_GID" app \
