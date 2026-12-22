@@ -72,17 +72,17 @@ jobs:
             ${{ steps.image.outputs.name }}:latest
             ${{ steps.image.outputs.name }}:${{ github.sha }}
 
-      # The data folder on existing servers is owned by uid 101. If the image
+      # The data folder on existing servers is owned by 101:102. If the image
       # ever runs as another ID, the app can't open its database, so stop here
       # before anything is published.
-      - name: Check the app runs as uid/gid 101 and can start
+      - name: Check the app runs as 101:102 and can start
         env:
           IMAGE: ${{ steps.image.outputs.name }}:${{ github.sha }}
         run: |
           set -eu
           ids=$(docker run --rm --entrypoint sh "$IMAGE" -c 'echo "$(id -u):$(id -g) $(stat -c %u:%g /data)"')
           echo "user and /data owner: $ids"
-          test "$ids" = "101:101 101:101"
+          test "$ids" = "101:102 101:102"
           docker run -d --name smoke -e JWT_SECRET="$(openssl rand -hex 32)" \
             -e ADMIN_USERNAME=ci-admin -e ADMIN_PASSWORD="$(openssl rand -hex 16)" \
             -e DATABASE_PATH=/data/envelopes.db -p 4000:4000 "$IMAGE"

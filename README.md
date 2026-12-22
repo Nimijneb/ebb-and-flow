@@ -57,7 +57,7 @@ There is **no public registration**. The first account is created from `ADMIN_US
 ## Backups and your data
 
 - **Nightly copies:** with the compose files, a consistent copy of the database is written to `/data/backups` inside the volume every night (`envelopes-YYYY-MM-DD.db`, 14 kept). They live on the same disk as the app, so also copy that folder somewhere else, for example with your NAS or Unraid backup tool.
-- **Folder owner:** the container always runs as user ID `101`, group `101`. If you mount a host folder at `/data` (for example on Unraid), make it owned by `101:101` (`chown -R 101:101 /path/to/folder`).
+- **Folder owner:** the container always runs as user ID `101`, group ID `102`. If you mount a host folder at `/data` (for example on Unraid), make it owned by that user (`chown -R 101:102 /path/to/folder`).
 - **Restoring:** stop the container, replace `/data/envelopes.db` with a backup copy (and delete any `envelopes.db-wal` and `envelopes.db-shm` next to it), then start it again.
 - **Don't copy `envelopes.db` by hand while the app runs:** recent changes can still be in the `-wal` file, so the copy may be missing them.
 - **Spreadsheet export:** **Settings → Your data → Download transactions (CSV)** gives every transaction in the envelopes you can see.
