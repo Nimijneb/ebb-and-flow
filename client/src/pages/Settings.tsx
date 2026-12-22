@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { AppHeader } from "../components/AppHeader";
 import { HelpPopover } from "../components/HelpPopover";
 import { HeaderUserLeft } from "../components/HeaderUserLeft";
-import { api } from "../api";
+import { api, downloadFile } from "../api";
 import { useAuth } from "../auth";
 
 export function Settings() {
@@ -31,6 +31,19 @@ export function Settings() {
     null
   );
   const [accessSavingId, setAccessSavingId] = useState<number | null>(null);
+  const [exporting, setExporting] = useState(false);
+
+  async function exportCsv() {
+    setExporting(true);
+    setError(null);
+    try {
+      await downloadFile("/api/export/transactions.csv", "ebb-and-flow-transactions.csv");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not download");
+    } finally {
+      setExporting(false);
+    }
+  }
 
   useEffect(() => {
     if (user?.id == null) return;
@@ -328,6 +341,26 @@ export function Settings() {
 
         {user?.household && (
           <>
+            <section className="neon-panel mb-8 rounded-2xl border border-border bg-card p-4 shadow-sm sm:mb-10 sm:p-6">
+              <h2 className="font-display text-base font-semibold text-ink sm:text-lg">
+                Your data
+              </h2>
+              <p className="mt-2 text-sm text-muted">
+                Download every transaction in the envelopes you can see, as a CSV
+                file that opens in Numbers, Excel or Google Sheets.
+              </p>
+              <div className="pt-3 sm:flex sm:justify-end">
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => void exportCsv()}
+                  className="btn-secondary w-full touch-manipulation sm:w-auto"
+                >
+                  {exporting ? "Preparing…" : "Download transactions (CSV)"}
+                </button>
+              </div>
+            </section>
+
             <section className="neon-panel mb-8 rounded-2xl border border-border bg-card p-4 shadow-sm sm:mb-10 sm:p-6">
               <h2 className="font-display text-base font-semibold text-ink sm:text-lg">
                 Security

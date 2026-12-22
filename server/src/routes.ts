@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { Router } from "express";
 import bcrypt from "bcryptjs";
+import crypto from "node:crypto";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import type Database from "better-sqlite3";
@@ -112,6 +113,39 @@ function normalizeOptionalCreatedAt(
   const t = Date.parse(raw);
   if (Number.isNaN(t)) return undefined;
   return new Date(t).toISOString();
+}
+
+const transferSchema = z.object({
+  from_envelope_id: z.number().int().positive(),
+  to_envelope_id: z.number().int().positive(),
+  amount_cents: z.number().int().positive().max(999_999_999_99),
+  note: z.string().trim().max(500).optional(),
+  created_at: z
+    .string()
+    .regex(ISO_DATETIME_OR_DATE_RE, "Must be ISO 8601 (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ)")
+    .optional(),
+});
+
+const activityQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  /** Opaque cursor from a previous page: "<created_at>|<id>". */
+  before: z.string().max(80).optional(),
+  q: z.string().trim().max(100).optional(),
+});
+
+/** Escape LIKE wildcards so a search for "50%" matches literally. */
+function likePattern(q: string): string {
+  return `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
+
+/**
+ * Spreadsheet apps run cells starting with = + - @ (or tab/CR) as formulas;
+ * prefix those with an apostrophe so an exported note can't become one.
+ */
+function csvCell(v: string | number | null): string {
+  let s = v === null ? "" : String(v);
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 const householdPatchSchema = z.object({
@@ -1199,21 +1233,67 @@ export function createRouter(db: Database.Database): Router {
       is_shared: row.is_shared,
       assigned_user_id: row.assigned_user_id,
     });
-    const transactions = db
+    const qp = activityQuerySchema.safeParse(req.query);
+    if (!qp.success) {
+      res.status(400).json({ error: qp.error.flatten() });
+      return;
+    }
+    const limit = qp.data.limit ?? 100;
+    const where: string[] = ["t.envelope_id = ?"];
+    const params: (string | number)[] = [id];
+    if (qp.data.before) {
+      const sep = qp.data.before.lastIndexOf("|");
+      const cAt = qp.data.before.slice(0, sep);
+      const cId = Number(qp.data.before.slice(sep + 1));
+      if (sep < 1 || !Number.isInteger(cId)) {
+        res.status(400).json({ error: "Invalid cursor" });
+        return;
+      }
+      where.push("(t.created_at < ? OR (t.created_at = ? AND t.id < ?))");
+      params.push(cAt, cAt, cId);
+    }
+    if (qp.data.q) {
+      where.push("t.note LIKE ? ESCAPE '\\'");
+      params.push(likePattern(qp.data.q));
+    }
+    const page = db
       .prepare(
-        `SELECT t.id, t.amount_cents, t.note, t.created_at, u.username AS recorded_by_username
+        `SELECT t.id, t.amount_cents, t.note, t.created_at, t.transfer_id,
+          u.username AS recorded_by_username,
+          (SELECT oe.name FROM transactions o
+             JOIN envelopes oe ON oe.id = o.envelope_id
+             WHERE o.transfer_id = t.transfer_id AND o.id != t.id
+               AND oe.household_id = ? AND (oe.is_shared = 1 OR oe.user_id = ?)
+             LIMIT 1) AS transfer_other_envelope_name
         FROM transactions t
         JOIN users u ON u.id = t.user_id
-        WHERE t.envelope_id = ?
-        ORDER BY t.created_at DESC, t.id DESC`
+        WHERE ${where.join(" AND ")}
+        ORDER BY t.created_at DESC, t.id DESC
+        LIMIT ?`
       )
-      .all(id) as Array<{
+      .all(user.householdId, user.id, ...params, limit + 1) as Array<{
         id: number;
         amount_cents: number;
         note: string | null;
         created_at: string;
+        transfer_id: string | null;
         recorded_by_username: string;
+        transfer_other_envelope_name: string | null;
       }>;
+    const hasMore = page.length > limit;
+    const transactions = page.slice(0, limit).map((t) => ({
+      id: t.id,
+      amount_cents: t.amount_cents,
+      note: t.note,
+      created_at: t.created_at,
+      recorded_by_username: t.recorded_by_username,
+      is_transfer: t.transfer_id !== null,
+      /** null when the other envelope is private to someone else. */
+      transfer_other_envelope_name: t.transfer_other_envelope_name,
+    }));
+    const lastTx = transactions[transactions.length - 1];
+    const nextCursor =
+      hasMore && lastTx ? `${lastTx.created_at}|${lastTx.id}` : null;
     res.json({
       envelope: {
         id: row.id,
@@ -1235,6 +1315,7 @@ export function createRouter(db: Database.Database): Router {
         can_edit: canEdit,
       },
       transactions,
+      next_cursor: nextCursor,
     });
   });
 
@@ -1633,6 +1714,16 @@ export function createRouter(db: Database.Database): Router {
         res.status(404).json({ error: "Transaction not found" });
         return;
       }
+      const leg = db
+        .prepare("SELECT transfer_id FROM transactions WHERE id = ?")
+        .get(txId) as { transfer_id: string | null };
+      if (leg.transfer_id) {
+        res.status(400).json({
+          error:
+            "This is a move between envelopes. Delete it (that undoes both sides) and record the move again to change it.",
+        });
+        return;
+      }
       const parsed = transactionSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.flatten() });
@@ -1699,6 +1790,28 @@ export function createRouter(db: Database.Database): Router {
         res.status(404).json({ error: "Transaction not found" });
         return;
       }
+      const leg = db
+        .prepare("SELECT transfer_id FROM transactions WHERE id = ?")
+        .get(txId) as { transfer_id: string | null };
+      if (leg.transfer_id) {
+        // A move is undone on both envelopes, so you need to manage both.
+        const legs = db
+          .prepare("SELECT id, envelope_id FROM transactions WHERE transfer_id = ?")
+          .all(leg.transfer_id) as { id: number; envelope_id: number }[];
+        const allowed = legs.every((l) =>
+          transactionCanBeMutatedByUser(l.id, l.envelope_id, user)
+        );
+        if (!allowed) {
+          res.status(403).json({
+            error:
+              "This move also changed an envelope you can't edit, so only someone who manages both can undo it.",
+          });
+          return;
+        }
+        db.prepare("DELETE FROM transactions WHERE transfer_id = ?").run(leg.transfer_id);
+        res.status(204).send();
+        return;
+      }
       const info = db
         .prepare(
           "DELETE FROM transactions WHERE id = ? AND envelope_id = ?"
@@ -1737,6 +1850,99 @@ export function createRouter(db: Database.Database): Router {
     if (!row || !canEditEnvelope(user, row)) return undefined;
     return { id: row.id };
   }
+
+  /** Move money between two envelopes you can edit: one Ebb and one Flow, linked. */
+  r.post("/api/transfers", authMiddleware, (req, res) => {
+    const { user } = req as AuthedRequest;
+    const parsed = transferSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    const { from_envelope_id, to_envelope_id, amount_cents } = parsed.data;
+    if (from_envelope_id === to_envelope_id) {
+      res.status(400).json({ error: "Choose two different envelopes." });
+      return;
+    }
+    const from = getEditableEnvelopeId(user, from_envelope_id);
+    const to = getEditableEnvelopeId(user, to_envelope_id);
+    if (!from || !to) {
+      res.status(404).json({
+        error: "You can only move money between envelopes you can edit.",
+      });
+      return;
+    }
+    const createdAt =
+      normalizeOptionalCreatedAt(parsed.data.created_at) ?? new Date().toISOString();
+    // Envelope names aren't copied into the notes: a private envelope's name
+    // would show to everyone on the shared side. The other side's name is
+    // looked up when the history is read, only for people who can see it.
+    const note = parsed.data.note || "Moved between envelopes";
+    const transferId = crypto.randomUUID();
+    const ins = db.prepare(
+      `INSERT INTO transactions (user_id, envelope_id, amount_cents, note, created_at, transfer_id)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    );
+    db.transaction(() => {
+      ins.run(user.id, from_envelope_id, -amount_cents, note, createdAt, transferId);
+      ins.run(user.id, to_envelope_id, amount_cents, note, createdAt, transferId);
+    })();
+    const bal = db.prepare(
+      `SELECT e.opening_balance_cents + COALESCE((SELECT SUM(amount_cents) FROM transactions WHERE envelope_id = e.id), 0) AS b
+       FROM envelopes e WHERE e.id = ?`
+    );
+    res.status(201).json({
+      transfer_id: transferId,
+      from_balance_cents: (bal.get(from_envelope_id) as { b: number }).b,
+      to_balance_cents: (bal.get(to_envelope_id) as { b: number }).b,
+    });
+  });
+
+  /** Every transaction in envelopes you can see, as a spreadsheet-friendly CSV. */
+  r.get("/api/export/transactions.csv", authMiddleware, (req, res) => {
+    const { user } = req as AuthedRequest;
+    const rows = db
+      .prepare(
+        `SELECT t.created_at, e.name AS envelope, t.amount_cents, t.note,
+           u.username AS recorded_by, t.transfer_id
+         FROM transactions t
+         JOIN envelopes e ON e.id = t.envelope_id
+         JOIN users u ON u.id = t.user_id
+         WHERE e.household_id = ? AND (e.is_shared = 1 OR e.user_id = ?)
+         ORDER BY t.created_at ASC, t.id ASC`
+      )
+      .all(user.householdId, user.id) as Array<{
+        created_at: string;
+        envelope: string;
+        amount_cents: number;
+        note: string | null;
+        recorded_by: string;
+        transfer_id: string | null;
+      }>;
+    const lines = [
+      ["Date (UTC)", "Envelope", "Type", "Amount", "Description", "Recorded by", "Move between envelopes"].join(","),
+      ...rows.map((r) =>
+        [
+          csvCell(r.created_at),
+          csvCell(r.envelope),
+          csvCell(r.amount_cents < 0 ? "Ebb" : "Flow"),
+          // Built here, not from user text, so a leading minus stays a number.
+          (r.amount_cents / 100).toFixed(2),
+          csvCell(r.note),
+          csvCell(r.recorded_by),
+          csvCell(r.transfer_id ? "yes" : ""),
+        ].join(",")
+      ),
+    ];
+    const day = new Date().toISOString().slice(0, 10);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="ebb-and-flow-transactions-${day}.csv"`
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.send("\uFEFF" + lines.join("\r\n") + "\r\n");
+  });
 
   r.get("/api/schedules", authMiddleware, (req, res) => {
     const { user } = req as AuthedRequest;

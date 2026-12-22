@@ -100,3 +100,26 @@ export async function api<T>(
   }
   return data as T;
 }
+
+/** Download a file from an authenticated GET endpoint (e.g. a CSV export). */
+export async function downloadFile(path: string, fallbackName: string): Promise<void> {
+  const run = () =>
+    fetch(path, {
+      credentials: "same-origin",
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+    });
+  let res = await run();
+  if (res.status === 401 && (await tryRefreshAccessToken())) res = await run();
+  if (!res.ok) throw new Error(res.status === 401 ? "Please sign in again" : "Download failed");
+  const blob = await res.blob();
+  const cd = res.headers.get("content-disposition") ?? "";
+  const name = /filename="([^"]+)"/.exec(cd)?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
