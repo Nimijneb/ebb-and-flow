@@ -26,12 +26,21 @@ RUN npm ci --omit=dev --workspace server --no-audit --no-fund \
   && npm cache clean --force
 
 FROM public.ecr.aws/docker/library/node:22-alpine AS runner
+# The app runs as a fixed user and group ID so the data folder's owner never
+# changes between image builds. `adduser -S` without -u picks the next free
+# system ID, which moved from 100 to 101 once and locked the app out of its
+# database. Keep 101: existing installs' data folders are owned by it.
+# (Building yourself? Override with --build-arg APP_UID=... --build-arg APP_GID=....)
+ARG APP_UID=101
+ARG APP_GID=101
 WORKDIR /app
 # Pick up Alpine security fixes published since the base image was built.
 RUN apk upgrade --no-cache \
   && apk add --no-cache tzdata \
-  && addgroup -S app && adduser -S app -G app \
-  && mkdir -p /data && chown app:app /data && chmod 700 /data
+  && addgroup -S -g "$APP_GID" app \
+  && adduser -S -D -H -u "$APP_UID" -G app -s /sbin/nologin app \
+  && test "$(id -u app)" = "$APP_UID" && test "$(id -g app)" = "$APP_GID" \
+  && mkdir -p /data && chown "$APP_UID:$APP_GID" /data && chmod 700 /data
 ENV NODE_ENV=production
 # Scheduled transactions run on this clock. Override with TZ (e.g. America/Denver).
 ENV TZ=UTC
@@ -43,7 +52,8 @@ COPY --from=build /app/server/dist ./server/dist
 COPY --from=build /app/server/public ./server/public
 EXPOSE 4000
 WORKDIR /app/server
-USER app
+# Numeric, so Docker and Kubernetes know the exact ID without reading /etc/passwd.
+USER ${APP_UID}:${APP_GID}
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||4000)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "dist/index.js"]
