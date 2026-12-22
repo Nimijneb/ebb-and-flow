@@ -1,47 +1,51 @@
-const TOKEN_KEY = "envelope_budget_token";
-const REFRESH_KEY = "envelope_budget_refresh";
+/**
+ * Access token lives in memory only. The long-lived refresh token is an
+ * httpOnly cookie set by the server, so page script (or anything injected into
+ * it) can never read it. Each tab renews its own access token as needed.
+ */
+let accessToken: string | null = null;
+
+/** Keys used before the cookie existed; read once to migrate, then removed. */
+const LEGACY_TOKEN_KEY = "envelope_budget_token";
+const LEGACY_REFRESH_KEY = "envelope_budget_refresh";
 
 export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  return accessToken;
 }
 
 export function setToken(token: string | null): void {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  accessToken = token;
 }
 
-export function getRefreshToken(): string | null {
-  return localStorage.getItem(REFRESH_KEY);
-}
-
-export function setRefreshToken(token: string | null): void {
-  if (token) localStorage.setItem(REFRESH_KEY, token);
-  else localStorage.removeItem(REFRESH_KEY);
+function takeLegacyRefreshToken(): string | null {
+  try {
+    const rt = localStorage.getItem(LEGACY_REFRESH_KEY);
+    localStorage.removeItem(LEGACY_REFRESH_KEY);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    return rt;
+  } catch {
+    return null;
+  }
 }
 
 let refreshInFlight: Promise<boolean> | null = null;
 
-async function tryRefreshAccessToken(): Promise<boolean> {
-  const rt = getRefreshToken();
-  if (!rt) return false;
+/** Exchange the refresh cookie for a new access token. */
+export async function tryRefreshAccessToken(): Promise<boolean> {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
     try {
+      const legacy = takeLegacyRefreshToken();
       const res = await fetch("/api/auth/refresh", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refreshToken: rt }),
+        body: JSON.stringify(legacy ? { refreshToken: legacy } : {}),
       });
       if (!res.ok) return false;
-      const data = (await res.json()) as {
-        token?: string;
-        refreshToken?: string;
-      };
-      if (typeof data.token !== "string" || typeof data.refreshToken !== "string") {
-        return false;
-      }
+      const data = (await res.json()) as { token?: string };
+      if (typeof data.token !== "string") return false;
       setToken(data.token);
-      setRefreshToken(data.refreshToken);
       return true;
     } catch {
       return false;
@@ -56,11 +60,7 @@ export async function api<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const skipRefreshRetry =
-    path === "/api/auth/refresh" ||
-    path === "/api/auth/login" ||
-    path === "/api/auth/logout" ||
-    path === "/api/auth/register";
+  const skipRefreshRetry = path.startsWith("/api/auth/");
 
   const run = async (): Promise<Response> => {
     const token = getToken();
@@ -71,7 +71,7 @@ export async function api<T>(
     if (token) {
       (headers as Record<string, string>)["Authorization"] = `Bearer ${token}`;
     }
-    return fetch(path, { ...options, headers });
+    return fetch(path, { credentials: "same-origin", ...options, headers });
   };
 
   let res = await run();

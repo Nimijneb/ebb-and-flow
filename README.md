@@ -35,7 +35,7 @@ There is **no public registration**. The first account is created from `ADMIN_US
 
 > **Networking note:** the bundled compose files publish port `4000` on all host interfaces. On a single-user machine that is fine. On a shared host, change the mapping to `127.0.0.1:4000:4000` and front it with a reverse proxy that terminates TLS.
 
-> **Sessions:** logging out on one device invalidates every active session for that account on every device (the server bumps a token version). This is intentional — there is no way to keep a phone session alive after logging out on a laptop.
+> **Sessions:** each device stays signed in for 30 days after its last use. Signing in on a new device leaves the others signed in, and **Sign out** ends only the device you're on. **Settings → Sign out everywhere** ends every session for your account, and changing or resetting a password does the same. The long-lived sign-in token is kept in an httpOnly cookie that page scripts can't read.
 
 ### Optional environment
 

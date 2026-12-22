@@ -165,6 +165,33 @@ function migrateRefreshTokens(db: Database.Database): void {
       CREATE INDEX idx_refresh_user ON refresh_tokens(user_id);
     `);
   }
+  migrateRefreshTokenDevices(db);
+}
+
+/**
+ * Per-device sessions: `family_id` groups a device's rotated tokens, `rotated_at`
+ * marks a token that was exchanged (kept briefly to tell retries from theft).
+ */
+function migrateRefreshTokenDevices(db: Database.Database): void {
+  const cols = new Set(tableInfo(db, "refresh_tokens").map((c) => c.name));
+  if (!cols.has("family_id")) {
+    db.exec("ALTER TABLE refresh_tokens ADD COLUMN family_id TEXT");
+    db.exec(
+      "UPDATE refresh_tokens SET family_id = lower(hex(randomblob(16))) WHERE family_id IS NULL"
+    );
+  }
+  if (!cols.has("rotated_at")) {
+    db.exec("ALTER TABLE refresh_tokens ADD COLUMN rotated_at TEXT");
+  }
+  if (!cols.has("user_agent")) {
+    db.exec("ALTER TABLE refresh_tokens ADD COLUMN user_agent TEXT");
+  }
+  if (!cols.has("last_used_at")) {
+    db.exec("ALTER TABLE refresh_tokens ADD COLUMN last_used_at TEXT");
+  }
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_refresh_family ON refresh_tokens(family_id)"
+  );
 }
 
 const TABLE_INFO_ALLOWLIST = new Set([
@@ -173,6 +200,7 @@ const TABLE_INFO_ALLOWLIST = new Set([
   "envelopes",
   "transactions",
   "scheduled_transactions",
+  "refresh_tokens",
 ]);
 
 function tableInfo(db: Database.Database, name: string): { name: string }[] {
