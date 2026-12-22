@@ -31,13 +31,14 @@ export function signToken(
   tokenVersion: number
 ): string {
   return jwt.sign({ sub: userId, username, householdId, tv: tokenVersion }, JWT_SECRET, {
+    algorithm: "HS256",
     expiresIn: ACCESS_TOKEN_TTL,
   });
 }
 
 export function verifyToken(token: string): JwtPayload | null {
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
     if (typeof decoded === "object" && decoded !== null && "sub" in decoded) {
       const sub = (decoded as { sub: unknown }).sub;
       const id =

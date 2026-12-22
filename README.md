@@ -33,7 +33,7 @@ The image is built from `main` and published to **GitHub Container Registry** as
 
 Sign-in is protected per IP and per account: after 5 wrong passwords for an account from one device, it waits 1 minute and then longer, up to 15 minutes. New passwords must be at least 8 characters and not a common one or contain the username.
 
-There is **no public registration**. The first account is created from `ADMIN_USERNAME` / `ADMIN_PASSWORD` on startup. That admin adds everyone else under **Settings**.
+There is **no public registration**. The first account is created from `ADMIN_USERNAME` / `ADMIN_PASSWORD` on startup. That admin adds everyone else under **Settings**, and can turn a member's access off (signing them out everywhere, keeping their history) or back on there. After the first start you can remove `ADMIN_PASSWORD` from `.env`: it's only used to create the account. If a household is ever left with no administrator, restarting with `ADMIN_USERNAME` set restores admin to that account.
 
 > **Networking:** the compose files publish port `4000` on `127.0.0.1` only, so the app is reachable from the machine running Docker. To use it from your phone or other computers, either put a reverse proxy with TLS in front of it (recommended; then set `TRUST_PROXY=1`) or set `BIND_ADDRESS=0.0.0.0` in `.env` for plain HTTP on your home network. Don't forward the port on your router without TLS: passwords and sign-in tokens would cross the internet unencrypted.
 
