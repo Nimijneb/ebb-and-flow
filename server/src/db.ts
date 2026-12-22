@@ -145,6 +145,21 @@ function migrateScheduledTransactionLimits(db: Database.Database): void {
       "ALTER TABLE scheduled_transactions ADD COLUMN occurrence_count INTEGER NOT NULL DEFAULT 0"
     );
   }
+  if (!names.has("active_from")) {
+    // First local date a schedule may run on. Existing schedules that have run
+    // before may catch up from the month after their last run; ones that never
+    // ran start today, so upgrading never back-dates a surprise transaction.
+    db.exec("ALTER TABLE scheduled_transactions ADD COLUMN active_from TEXT");
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    db.prepare(
+      `UPDATE scheduled_transactions SET active_from = CASE
+         WHEN last_run_month IS NULL THEN ?
+         ELSE date(last_run_month || '-01', '+1 month')
+       END`
+    ).run(today);
+  }
 }
 
 function migrateRefreshTokens(db: Database.Database): void {
