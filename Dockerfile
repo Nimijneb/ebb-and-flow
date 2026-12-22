@@ -1,11 +1,13 @@
 # Official library image via AWS Public ECR mirror — avoids Docker Hub anonymous
 # rate limits (429) in CI (e.g. GitHub Actions).
-FROM public.ecr.aws/docker/library/node:22-alpine AS deps
+FROM public.ecr.aws/docker/library/node:26-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json server/
 COPY client/package.json client/
-RUN npm ci --no-audit --no-fund
+# better-sqlite3 ships prebuilt binaries, but npm would still try to compile it
+# (it has a binding.gyp) and this image has no build tools, so skip install scripts.
+RUN npm ci --ignore-scripts --no-audit --no-fund
 
 FROM deps AS build
 COPY server ./server
@@ -17,15 +19,15 @@ RUN rm -rf server/public && cp -r client/dist server/public
 # Production-only dependencies for the server. Build tools (Vite, TypeScript,
 # tsx, Tailwind) and client libraries are bundled at build time, so they are
 # neither needed nor shipped at runtime.
-FROM public.ecr.aws/docker/library/node:22-alpine AS prod-deps
+FROM public.ecr.aws/docker/library/node:26-alpine AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json server/
 COPY client/package.json client/
-RUN npm ci --omit=dev --workspace server --no-audit --no-fund \
+RUN npm ci --ignore-scripts --omit=dev --workspace server --no-audit --no-fund \
   && npm cache clean --force
 
-FROM public.ecr.aws/docker/library/node:22-alpine AS runner
+FROM public.ecr.aws/docker/library/node:26-alpine AS runner
 # The app runs as a fixed user and group ID so the data folder's owner never
 # changes between image builds. `adduser -S` without -u picks the next free
 # system ID: once `apk upgrade` started pulling a busybox that adds the klogd
