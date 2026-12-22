@@ -147,6 +147,20 @@ export function runDueSchedules(db: Database.Database, now: Date = new Date()): 
       )
       .all() as ScheduleRow[];
 
+    // Schedules that can't run right now (envelope reassigned) restart from
+    // today, so if they become runnable again they don't back-date the months
+    // they were skipped.
+    db.prepare(
+      `UPDATE scheduled_transactions SET active_from = ?
+       WHERE enabled = 1 AND (active_from IS NULL OR active_from < ?)
+         AND id IN (
+           SELECT s.id FROM scheduled_transactions s
+           JOIN envelopes e ON e.id = s.envelope_id
+           JOIN users u ON u.id = s.user_id
+           WHERE NOT ${SCHEDULE_CAN_RUN_SQL}
+         )`
+    ).run(todayStr, todayStr);
+
     const markRun = db.prepare(
       `UPDATE scheduled_transactions
        SET last_run_month = ?, occurrence_count = occurrence_count + 1
