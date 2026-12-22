@@ -35,6 +35,30 @@ if (
 }
 const app = express();
 
+/**
+ * Behind a reverse proxy (Nginx Proxy Manager, SWAG, Caddy, Traefik...), set
+ * TRUST_PROXY to the number of proxies in front of the app (usually 1) so rate
+ * limits see each visitor's real IP instead of the proxy's. Leave it unset when
+ * browsers connect straight to this server, or anyone could fake their IP.
+ */
+const trustProxyRaw = process.env.TRUST_PROXY?.trim();
+if (trustProxyRaw) {
+  if (/^\d+$/.test(trustProxyRaw)) {
+    app.set("trust proxy", Number(trustProxyRaw));
+  } else if (trustProxyRaw === "true") {
+    console.warn(
+      "TRUST_PROXY=true trusts every hop; set it to the number of proxies (e.g. 1) instead."
+    );
+    app.set("trust proxy", 1);
+  } else {
+    // Subnets / named ranges, e.g. "loopback, 172.16.0.0/12".
+    app.set(
+      "trust proxy",
+      trustProxyRaw.split(",").map((v) => v.trim())
+    );
+  }
+}
+
 const corsOriginRaw = process.env.CORS_ORIGIN;
 const corsOrigin: boolean | string | string[] =
   corsOriginRaw === undefined || corsOriginRaw === ""

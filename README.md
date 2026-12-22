@@ -31,9 +31,11 @@ The image is built from `main` and published to **GitHub Container Registry** as
 
 3. Open **http://localhost:4000** (or the host/port you mapped).
 
+Sign-in is protected per IP and per account: after 5 wrong passwords for an account from one device, it waits 1 minute and then longer, up to 15 minutes. New passwords must be at least 8 characters and not a common one or contain the username.
+
 There is **no public registration**. The first account is created from `ADMIN_USERNAME` / `ADMIN_PASSWORD` on startup. That admin adds everyone else under **Settings**.
 
-> **Networking note:** the bundled compose files publish port `4000` on all host interfaces. On a single-user machine that is fine. On a shared host, change the mapping to `127.0.0.1:4000:4000` and front it with a reverse proxy that terminates TLS.
+> **Networking:** the compose files publish port `4000` on `127.0.0.1` only, so the app is reachable from the machine running Docker. To use it from your phone or other computers, either put a reverse proxy with TLS in front of it (recommended; then set `TRUST_PROXY=1`) or set `BIND_ADDRESS=0.0.0.0` in `.env` for plain HTTP on your home network. Don't forward the port on your router without TLS: passwords and sign-in tokens would cross the internet unencrypted.
 
 > **Sessions:** logging out on one device invalidates every active session for that account on every device (the server bumps a token version). This is intentional — there is no way to keep a phone session alive after logging out on a laptop.
 
@@ -46,6 +48,8 @@ There is **no public registration**. The first account is created from `ADMIN_US
 | `PORT` | Default `4000` |
 | `DATABASE_PATH` | SQLite path (default in container: `/data/envelopes.db` with the sample compose) |
 | `CORS_ORIGIN` | Only if the browser loads the UI from a different origin than the API |
+| `TRUST_PROXY` | Number of reverse proxies in front of the app (usually `1`), so sign-in limits see real visitor IPs. Leave unset without a proxy |
+| `BIND_ADDRESS` | Compose only: `127.0.0.1` (default) or `0.0.0.0` for access from other devices |
 | `ALLOW_OPEN_REGISTRATION` | `true` = allow open signup (**dev only**; leave unset in production) |
 
 ## Development
