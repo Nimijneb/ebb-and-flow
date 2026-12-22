@@ -18,6 +18,11 @@ import {
 } from "./loginThrottle.js";
 import { passwordProblem } from "./passwordPolicy.js";
 import {
+  SCHEDULE_CAN_RUN_SQL,
+  localDateString,
+  nextRunDate,
+} from "./schedule.js";
+import {
   createDeviceSession,
   rotateRefreshToken,
   revokeDeviceSession,
@@ -1678,13 +1683,17 @@ export function createRouter(db: Database.Database): Router {
       .prepare(
         `SELECT s.id, s.envelope_id, e.name AS envelope_name, s.day_of_month, s.type,
           s.amount_cents, s.note, s.enabled, s.last_run_month,
-          s.end_date, s.max_occurrences, s.occurrence_count
+          s.end_date, s.max_occurrences, s.occurrence_count, s.active_from,
+          ${SCHEDULE_CAN_RUN_SQL} AS can_run
          FROM scheduled_transactions s
          JOIN envelopes e ON e.id = s.envelope_id
+         JOIN users u ON u.id = s.user_id
          WHERE s.user_id = ?
          ORDER BY s.day_of_month ASC, s.id ASC`
       )
       .all(user.id) as Array<{
+        active_from: string | null;
+        can_run: number;
         id: number;
         envelope_id: number;
         envelope_name: string;
@@ -1698,8 +1707,14 @@ export function createRouter(db: Database.Database): Router {
         max_occurrences: number | null;
         occurrence_count: number;
       }>;
+    const now = new Date();
     res.json({
+      server_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      today: localDateString(now),
       schedules: rows.map((r) => ({
+        can_run: r.can_run === 1,
+        next_run_date:
+          r.enabled === 1 && r.can_run === 1 ? nextRunDate(r, now) : null,
         id: r.id,
         envelope_id: r.envelope_id,
         envelope_name: r.envelope_name,
@@ -1736,8 +1751,8 @@ export function createRouter(db: Database.Database): Router {
     const info = db
       .prepare(
         `INSERT INTO scheduled_transactions
-        (user_id, envelope_id, day_of_month, type, amount_cents, note, enabled, end_date, max_occurrences)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (user_id, envelope_id, day_of_month, type, amount_cents, note, enabled, end_date, max_occurrences, active_from)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         user.id,
@@ -1748,7 +1763,8 @@ export function createRouter(db: Database.Database): Router {
         note,
         enabledFlag,
         end_date,
-        max_occurrences
+        max_occurrences,
+        localDateString(new Date())
       );
     const id = Number(info.lastInsertRowid);
     const row = db
@@ -1863,10 +1879,17 @@ export function createRouter(db: Database.Database): Router {
     const max_occurrences =
       "max_occurrences" in p ? (p.max_occurrences ?? null) : row.max_occurrences;
 
+    // Turning a schedule back on, or moving it to another day or envelope,
+    // starts it fresh from today so the change never back-dates a run.
+    const restart =
+      (enabled === 1 && row.enabled === 0) ||
+      day_of_month !== row.day_of_month ||
+      envelope_id !== row.envelope_id;
     db.prepare(
       `UPDATE scheduled_transactions SET
         envelope_id = ?, day_of_month = ?, type = ?, amount_cents = ?, note = ?, enabled = ?,
-        end_date = ?, max_occurrences = ?
+        end_date = ?, max_occurrences = ?,
+        active_from = CASE WHEN ? THEN ? ELSE active_from END
        WHERE id = ? AND user_id = ?`
     ).run(
       envelope_id,
@@ -1877,6 +1900,8 @@ export function createRouter(db: Database.Database): Router {
       enabled,
       end_date,
       max_occurrences,
+      restart ? 1 : 0,
+      localDateString(new Date()),
       id,
       user.id
     );

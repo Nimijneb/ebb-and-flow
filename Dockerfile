@@ -29,9 +29,12 @@ FROM public.ecr.aws/docker/library/node:22-alpine AS runner
 WORKDIR /app
 # Pick up Alpine security fixes published since the base image was built.
 RUN apk upgrade --no-cache \
+  && apk add --no-cache tzdata \
   && addgroup -S app && adduser -S app -G app \
   && mkdir -p /data && chown app:app /data && chmod 700 /data
 ENV NODE_ENV=production
+# Scheduled transactions run on this clock. Override with TZ (e.g. America/Denver).
+ENV TZ=UTC
 # App code and dependencies stay owned by root (read-only to the app user);
 # only /data, where the SQLite database lives, is writable.
 COPY --from=prod-deps /app/node_modules ./node_modules

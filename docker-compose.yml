@@ -17,6 +17,8 @@ services:
       # Number of reverse proxies in front of the app (usually 1). Leave empty
       # if browsers connect directly.
       TRUST_PROXY: ${TRUST_PROXY:-}
+      # Time zone for scheduled transactions, e.g. America/Denver.
+      TZ: ${TZ:-UTC}
     volumes:
       - envelope_budget_data:/data
 

@@ -49,6 +49,7 @@ There is **no public registration**. The first account is created from `ADMIN_US
 | `DATABASE_PATH` | SQLite path (default in container: `/data/envelopes.db` with the sample compose) |
 | `CORS_ORIGIN` | Only if the browser loads the UI from a different origin than the API |
 | `TRUST_PROXY` | Number of reverse proxies in front of the app (usually `1`), so sign-in limits see real visitor IPs. Leave unset without a proxy |
+| `TZ` | Time zone that scheduled Ebb/Flow run in, e.g. `America/Denver` (default `UTC` in Docker) |
 | `BIND_ADDRESS` | Compose only: `127.0.0.1` (default) or `0.0.0.0` for access from other devices |
 | `ALLOW_OPEN_REGISTRATION` | `true` = allow open signup (**dev only**; leave unset in production) |
 

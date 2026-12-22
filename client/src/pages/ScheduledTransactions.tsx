@@ -20,7 +20,30 @@ type ScheduleRow = {
   end_date: string | null;
   max_occurrences: number | null;
   occurrence_count: number;
+  /** False when you can no longer edit the envelope, so the schedule is skipped. */
+  can_run: boolean;
+  /** YYYY-MM-DD in the server's time zone; null when paused or finished. */
+  next_run_date: string | null;
 };
+
+/** "Jan 5, 2027" from a YYYY-MM-DD calendar date (no time-zone shift). */
+function formatCalendarDate(ymd: string): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+/** "December 2026" from YYYY-MM. */
+function formatMonth(ym: string): string {
+  const [y, m] = ym.split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString(undefined, {
+    month: "long",
+    year: "numeric",
+  });
+}
 
 type LimitMode = "none" | "date" | "count";
 
@@ -36,6 +59,7 @@ export function ScheduledTransactions() {
   const [envelopes, setEnvelopes] = useState<EnvelopeSummary[]>([]);
   const editableEnvelopes = envelopes.filter((e) => e.can_edit);
   const [schedules, setSchedules] = useState<ScheduleRow[]>([]);
+  const [serverTimeZone, setServerTimeZone] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -65,10 +89,13 @@ export function ScheduledTransactions() {
     try {
       const [envData, schedData] = await Promise.all([
         api<{ envelopes: EnvelopeSummary[] }>("/api/envelopes"),
-        api<{ schedules: ScheduleRow[] }>("/api/schedules"),
+        api<{ schedules: ScheduleRow[]; server_time_zone?: string }>(
+          "/api/schedules"
+        ),
       ]);
       setEnvelopes(envData.envelopes);
       setSchedules(schedData.schedules);
+      setServerTimeZone(schedData.server_time_zone ?? null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load");
     } finally {
@@ -240,7 +267,10 @@ export function ScheduledTransactions() {
                 Each month on the day you choose (or the last day of the month if
                 that day does not exist), the app records one Ebb or Flow. You can
                 target any envelope you can see—shared household envelopes or your
-                private ones. Times use the server&apos;s local time zone.
+                private ones. Runs happen just after midnight in{" "}
+                {serverTimeZone ? `the ${serverTimeZone} time zone` : "the server's time zone"}
+                . If the server was off on the day, the run is added when it
+                comes back, dated on the day it was due.
               </span>
             }
           >
@@ -609,14 +639,27 @@ export function ScheduledTransactions() {
                         </p>
                         <p className="mt-1 text-sm text-muted">{s.note}</p>
                         <p className="mt-1 text-xs text-muted">
-                          Last run:{" "}
-                          {s.last_run_month ?? "—"}
-                          {s.end_date ? ` · Ends ${s.end_date}` : ""}
+                          {!s.enabled
+                            ? "Paused"
+                            : s.next_run_date
+                              ? `Next: ${formatCalendarDate(s.next_run_date)}`
+                              : s.can_run
+                                ? "Finished"
+                                : "Not running"}
+                          {" · Last ran: "}
+                          {s.last_run_month ? formatMonth(s.last_run_month) : "never"}
+                          {s.end_date ? ` · Ends ${formatCalendarDate(s.end_date)}` : ""}
                           {s.max_occurrences !== null
                             ? ` · ${s.occurrence_count} / ${s.max_occurrences} runs`
                             : ""}
-                          {!s.enabled ? " · Paused" : ""}
                         </p>
+                        {s.enabled && !s.can_run ? (
+                          <p className="mt-1 text-xs font-medium text-warm" role="status">
+                            This schedule is skipped because you can no longer edit
+                            “{s.envelope_name}”. Ask an administrator to assign it to
+                            you, or move the schedule to another envelope.
+                          </p>
+                        ) : null}
                         <div className="mt-3 flex flex-wrap items-center gap-4">
                           <label className="flex cursor-pointer items-center gap-2 text-sm text-ink">
                             <input
