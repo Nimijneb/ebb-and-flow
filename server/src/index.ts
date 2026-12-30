@@ -103,7 +103,7 @@ app.use(createRouter(db));
 const staticDir = path.join(__dirname, "..", "public");
 if (fs.existsSync(staticDir)) {
   app.use(express.static(staticDir));
-  app.get("*", (req, res, next) => {
+  app.get("/{*path}", (req, res, next) => {
     if (req.path.startsWith("/api")) {
       next();
       return;
@@ -118,7 +118,8 @@ const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
 };
 app.use(errorHandler);
 
-app.listen(PORT, () => {
+app.listen(PORT, (err) => {
+  if (err) throw err;
   console.log(`Envelope budget API listening on port ${PORT}`);
   console.log(`Database: ${getDbPath()}`);
   if (corsOrigin === false) {
